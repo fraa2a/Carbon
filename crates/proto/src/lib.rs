@@ -10,6 +10,7 @@
 //! - client to service: [`ClientMessage`], e.g. `{"id":1,"request":{"type":"get_status"}}`
 //! - service to client: [`ServerMessage`], either a reply to a request id or an event.
 
+mod apps;
 mod baits;
 mod catches;
 mod framing;
@@ -18,6 +19,7 @@ pub mod io;
 mod shield;
 mod status;
 
+pub use apps::AppInfo;
 pub use baits::{BaitCategory, BaitInfo, Placement, PlacementState};
 pub use catches::{CatchAction, CatchInfo, CatchState};
 pub use shield::{BlockedSite, ShieldInfo, ShieldList, ShieldResolver, ShieldState};
@@ -65,6 +67,10 @@ pub enum Request {
     /// Unblocks a site and everything under it (`allowed: true`), or takes
     /// it off the user's list again.
     SetSiteAllowed { domain: String, allowed: bool },
+    /// Programs that used the network, busiest first.
+    ListApps,
+    /// Cuts a program off the internet (`blocked: true`) or gives it back.
+    SetAppBlocked { path: String, blocked: bool },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -95,6 +101,7 @@ pub enum Response {
     },
     Catches { catches: Vec<CatchInfo> },
     Shield { shield: ShieldInfo },
+    Apps { apps: Vec<AppInfo> },
 }
 
 /// Pushed by the service without being asked, to every connected front end.
@@ -112,6 +119,9 @@ pub enum Event {
     /// Sent after every change, and at most every few seconds while sites
     /// are being blocked.
     ShieldChanged { shield: ShieldInfo },
+    /// Sent when the programs using the network change, at most every few
+    /// seconds, and after every rule change.
+    AppsChanged { apps: Vec<AppInfo> },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

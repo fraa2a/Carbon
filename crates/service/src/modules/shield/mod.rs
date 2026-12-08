@@ -9,6 +9,7 @@
 mod adapters;
 mod filter;
 pub mod lists;
+pub mod names;
 mod server;
 mod stats;
 mod upstream;
@@ -167,6 +168,7 @@ impl Module for Shield {
                 upstream: upstream.clone(),
                 stats: stats.clone(),
                 changed: changed.clone(),
+                names: context.dns_names.clone(),
             };
             server::serve(sockets, Arc::new(answerer))?;
             Ok(v6)

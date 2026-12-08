@@ -83,6 +83,30 @@ name on a turned-on list gets NXDOMAIN; everything else is forwarded.
 `CARBON_SHIELD_ADAPTERS=off` serves DNS without touching the adapters, to test
 with `nslookup example.com 127.0.0.1`.
 
+## Apps (`crates/service/src/modules/apps/`)
+
+Every 3 seconds `table.rs` reads Windows' TCP connection table with the
+owning process of each connection; loopback ones are left out. The module names each
+remote address from the sites NetShield looked up (`shield/names.rs`, shared
+through `ModuleContext::dns_names`) and sends the list only when it changed.
+"Cut off" adds the same persistent firewall filters the guard uses
+(`src/system/firewall.rs`), recorded in `apps.json`; uninstalling lifts them.
+UDP traffic is not listed yet.
+
+## The app shell (`crates/ui-slint/src/shell.rs`)
+
+Tray icon (coloured after the home screen's state), one window per user (a
+second launch shows the first window), and the sign-in entry
+`carbon.exe --tray` that starts hidden in the tray. A new catch brings the
+window up.
+
+## Test package (`installer/`)
+
+`package.ps1` builds in release mode and writes `dist\Carbon-<version>.zip`
+with both programs, `install.ps1`, `uninstall.ps1` and a README. The install
+copies to Program Files, locks `%ProgramData%\Carbon` to SYSTEM and
+administrators (users can read), registers the service and opens the app.
+
 ## Running it
 
 ```

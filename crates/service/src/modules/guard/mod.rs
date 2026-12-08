@@ -5,8 +5,6 @@
 //! user then removes the program (closed, its file put in quarantine) or lets
 //! it run (unfrozen, trusted, file put back). Both can be undone by the other.
 
-mod firewall;
-mod process;
 mod quarantine;
 mod store;
 mod trust;
@@ -23,7 +21,8 @@ use sha2::{Digest, Sha256};
 
 use super::{Module, ModuleContext, Reply};
 use crate::logging;
-use process::ProcessRef;
+use crate::system::process::{self, ProcessRef};
+use crate::system::firewall;
 use store::{CatchStore, Record, Trusted};
 use trust::{Rules, Verdict};
 
@@ -171,7 +170,7 @@ impl Shared {
         };
         let mut filter_ids = Vec::new();
         if let (Some(path), false) = (&path, windows_host) {
-            match firewall::block(path) {
+            match firewall::block(path, "Carbon: caught program") {
                 Ok(ids) => filter_ids = ids,
                 Err(e) => notes.push(format!("Carbon could not cut its internet: {e:#}.")),
             }

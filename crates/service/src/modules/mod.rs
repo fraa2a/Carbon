@@ -12,6 +12,7 @@ use tokio::sync::broadcast;
 
 use crate::status::StatusHub;
 
+pub mod apps;
 pub mod baits;
 pub mod guard;
 pub mod link;
@@ -58,6 +59,8 @@ pub struct ModuleContext {
     pub modules: Arc<[Arc<dyn Module>]>,
     /// Planted bait files: written by the baits module, read by the guard.
     pub bait_index: Arc<baits::index::BaitIndex>,
+    /// Site names behind IP addresses: written by NetShield, read by apps.
+    pub dns_names: Arc<shield::names::NameBook>,
 }
 
 /// The modules this build ships, in start order.
@@ -67,5 +70,6 @@ pub fn all() -> Vec<Arc<dyn Module>> {
         Arc::new(baits::Baits::default()),
         Arc::new(guard::Guard::default()),
         Arc::new(shield::Shield::default()),
+        Arc::new(apps::Apps::default()),
     ]
 }

@@ -10,6 +10,7 @@ mod connection;
 use std::sync::Arc;
 
 pub use carbon_proto::{
+    AppInfo,
     BaitCategory, BaitInfo, BlockedSite, CatchAction, CatchInfo, CatchState, ModuleHealth, ModuleState, Placement,
     PlacementState, Protection, ProtoError, Request, Response, ServiceStatus, ShieldInfo, ShieldList, ShieldResolver,
     ShieldState,
@@ -33,6 +34,8 @@ pub struct AppState {
     pub catches: Option<Vec<CatchInfo>>,
     /// The site blocker. Same rule as `status`.
     pub shield: Option<ShieldInfo>,
+    /// Programs using the network; `None` until the service answered.
+    pub apps: Option<Vec<AppInfo>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

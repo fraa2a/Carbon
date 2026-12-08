@@ -2,7 +2,7 @@
 //! so the wording can be checked without opening a window.
 
 use carbon_client::{
-    AppState, BaitCategory, BaitInfo, BlockedSite, CatchInfo, CatchState, Connection, ModuleState, PlacementState,
+    AppInfo, AppState, BaitCategory, BaitInfo, BlockedSite, CatchInfo, CatchState, Connection, ModuleState, PlacementState,
     Protection, ShieldInfo, ShieldList, ShieldState,
 };
 
@@ -49,6 +49,21 @@ pub struct Screen {
     pub waiting: usize,
     pub history: Option<Vec<CatchLine>>,
     pub shield: Option<ShieldView>,
+    pub apps: Option<Vec<AppLine>>,
+}
+
+/// One program on the apps page.
+pub struct AppLine {
+    pub path: String,
+    pub name: String,
+    /// What it is doing, e.g. `3 connections now · part of Windows`.
+    pub detail: String,
+    /// The sites it talked to lately, e.g. `github.com, 140.82.112.4`.
+    pub hosts: String,
+    pub online: bool,
+    pub blocked: bool,
+    pub can_block: bool,
+    pub note: String,
 }
 
 /// The site blocker page.
@@ -254,6 +269,7 @@ impl Screen {
             waiting,
             history,
             shield: state.shield.as_ref().map(|shield| shield_view(shield, now)),
+            apps: state.apps.as_ref().map(|apps| apps.iter().map(|app| app_line(app, now)).collect()),
         }
     }
 }
@@ -313,6 +329,33 @@ fn blocked_line(site: &BlockedSite, now: u64) -> BlockedLine {
     BlockedLine {
         domain: site.domain.clone(),
         detail: format!("{}{times} \u{00b7} {}", site.list, ago_text(now.saturating_sub(site.at))),
+    }
+}
+
+fn app_line(app: &AppInfo, now: u64) -> AppLine {
+    let mut parts = Vec::new();
+    match (app.blocked, app.connections) {
+        (true, _) => parts.push("cut off the internet".to_owned()),
+        (false, 0) if app.last_seen > 0 => parts.push(format!("online {}", ago_text(now.saturating_sub(app.last_seen)))),
+        (false, 0) => {}
+        (false, 1) => parts.push("1 connection now".to_owned()),
+        (false, n) => parts.push(format!("{n} connections now")),
+    }
+    if app.listening && !app.blocked {
+        parts.push("accepts connections from other computers".to_owned());
+    }
+    if app.windows {
+        parts.push("part of Windows".to_owned());
+    }
+    AppLine {
+        path: app.path.clone(),
+        name: app.name.clone(),
+        detail: capitalize(&parts.join(" \u{00b7} ")),
+        hosts: app.hosts.iter().take(4).cloned().collect::<Vec<_>>().join(", "),
+        online: app.connections > 0 && !app.blocked,
+        blocked: app.blocked,
+        can_block: app.can_block,
+        note: app.note.clone().unwrap_or_default(),
     }
 }
 

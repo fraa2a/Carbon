@@ -12,6 +12,9 @@ path = "src/main.rs"
 [dependencies]
 carbon-client.workspace = true
 slint.workspace = true
+tray-icon = "0.28"
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading", "Win32_Security"] }
+winreg = "0.56"
 
 [build-dependencies]
 slint-build.workspace = true

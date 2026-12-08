@@ -62,7 +62,7 @@ fn open() -> anyhow::Result<Engine> {
     let engine = Engine(handle);
 
     let mut name = wide("Carbon");
-    let mut description = wide("Blocks programs Carbon caught opening a bait.");
+    let mut description = wide("Programs Carbon or its user cut off the internet.");
     let mut provider = FWPM_PROVIDER0 { providerKey: PROVIDER, flags: FWPM_PROVIDER_FLAG_PERSISTENT, ..Default::default() };
     provider.displayData.name = PWSTR(name.as_mut_ptr());
     provider.displayData.description = PWSTR(description.as_mut_ptr());
@@ -91,8 +91,9 @@ fn open() -> anyhow::Result<Engine> {
 }
 
 /// Blocks every connection made or accepted by the program at `path`.
+/// `label` is the name the filters show in Windows tools.
 /// Returns the filter ids to give to [`unblock`] later.
-pub fn block(path: &Path) -> anyhow::Result<Vec<u64>> {
+pub fn block(path: &Path, label: &str) -> anyhow::Result<Vec<u64>> {
     let engine = open()?;
 
     let mut app_id: *mut FWP_BYTE_BLOB = null_mut();
@@ -101,7 +102,7 @@ pub fn block(path: &Path) -> anyhow::Result<Vec<u64>> {
 
     // SAFETY: plain transaction calls on an open engine.
     check(unsafe { FwpmTransactionBegin0(engine.0, 0) }, "Starting a firewall change")?;
-    let result = add_filters(&engine, app_id);
+    let result = add_filters(&engine, app_id, label);
     // SAFETY: as above; the blob is no longer used after the filters are added.
     unsafe {
         match &result {
@@ -115,8 +116,8 @@ pub fn block(path: &Path) -> anyhow::Result<Vec<u64>> {
     result
 }
 
-fn add_filters(engine: &Engine, app_id: *mut FWP_BYTE_BLOB) -> anyhow::Result<Vec<u64>> {
-    let mut name = wide("Carbon: caught program");
+fn add_filters(engine: &Engine, app_id: *mut FWP_BYTE_BLOB, label: &str) -> anyhow::Result<Vec<u64>> {
+    let mut name = wide(label);
     let mut provider_key = PROVIDER;
     let mut condition = FWPM_FILTER_CONDITION0 {
         fieldKey: FWPM_CONDITION_ALE_APP_ID,

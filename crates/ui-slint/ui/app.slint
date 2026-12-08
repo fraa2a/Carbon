@@ -52,6 +52,17 @@ export struct BlockedRow {
     detail: string,
 }
 
+export struct AppRow {
+    path: string,
+    name: string,
+    detail: string,
+    hosts: string,
+    online: bool,
+    blocked: bool,
+    can-block: bool,
+    note: string,
+}
+
 export struct ResolverRow {
     id: string,
     title: string,
@@ -615,6 +626,72 @@ component SiteItem inherits Rectangle {
     Hairline { y: parent.height - 1px; }
 }
 
+component AppItem inherits Rectangle {
+    in property <AppRow> item;
+    callback act;
+
+    HorizontalLayout {
+        padding-top: 12px;
+        padding-bottom: 12px;
+        spacing: 14px;
+        VerticalLayout {
+            padding-top: 6px;
+            alignment: start;
+            Rectangle {
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                background: root.item.blocked ? Theme.bad : root.item.online ? Theme.good : Theme.jet-600;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 3px;
+            Text {
+                text: root.item.name;
+                color: Theme.jet-100;
+                font-size: 14px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            if root.item.detail != "": Text {
+                text: root.item.detail;
+                color: root.item.blocked ? Theme.bad : Theme.jet-400;
+                font-size: 12px;
+                overflow: elide;
+            }
+            if root.item.hosts != "": Text {
+                text: "Talking to " + root.item.hosts;
+                color: Theme.jet-300;
+                font-size: 12px;
+                overflow: elide;
+            }
+            if root.item.path != "": Text {
+                text: root.item.path;
+                color: Theme.jet-500;
+                font-size: 11px;
+                overflow: elide;
+            }
+            if root.item.note != "": Text {
+                text: root.item.note;
+                color: Theme.warn;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+        }
+        if root.item.can-block: VerticalLayout {
+            alignment: center;
+            Button {
+                label: root.item.blocked ? "Let back online" : "Cut off";
+                accessible-label: self.label + " " + root.item.name;
+                clicked => { root.act(); }
+            }
+        }
+    }
+    Hairline { y: parent.height - 1px; }
+}
+
 component ResolverItem inherits Pressable {
     in property <ResolverRow> item;
     accessible-role: radio-button;
@@ -888,7 +965,17 @@ export component AppWindow inherits Window {
     in property <[string]> shield-allowed;
     in property <[ResolverRow]> shield-resolvers;
 
-    // 0 Home, 1 Baits, 2 History, 3 Network.
+    // Apps
+    in property <bool> has-apps;
+    in property <[AppRow]> apps;
+    in property <int> apps-online;
+    in property <int> apps-blocked;
+    in-out property <string> apps-search;
+    // Settings
+    in property <bool> start-with-windows;
+    in property <string> app-version;
+
+    // 0 Home, 1 Baits, 2 History, 3 Network, 4 Apps, 5 Settings.
     in-out property <int> page: 0;
 
     callback set-bait-enabled(string, bool);
@@ -901,6 +988,11 @@ export component AppWindow inherits Window {
     // true: unblock the site, false: block it again.
     callback allow-site(string, bool);
     callback set-resolver(string);
+    // true: cut the program off the internet, false: let it back.
+    callback set-app-blocked(string, bool);
+    callback search-apps(string);
+    callback set-start-with-windows(bool);
+    callback open-logs();
 
     title: "Carbon";
     preferred-width: 1100px;
@@ -960,6 +1052,13 @@ export component AppWindow inherits Window {
                     clicked => { root.page = 3; }
                 }
                 NavItem {
+                    label: "Apps";
+                    icon: "M 3 4 L 17 4 L 17 13 L 3 13 Z M 7 16.5 L 13 16.5 M 10 13 L 10 16.5";
+                    badge: root.apps-blocked > 0 ? root.apps-blocked : "";
+                    selected: root.page == 4;
+                    clicked => { root.page = 4; }
+                }
+                NavItem {
                     label: "History";
                     icon: "M 10 2.75 A 7.25 7.25 0 1 1 9.99 2.75 Z M 10 6 L 10 10 L 13 12";
                     badge: root.waiting > 0 ? root.waiting : "";
@@ -968,6 +1067,14 @@ export component AppWindow inherits Window {
                 }
 
                 Rectangle { vertical-stretch: 1; }
+
+                NavItem {
+                    label: "Settings";
+                    icon: "M 10 7 A 3 3 0 1 1 9.99 7 Z M 10 2.5 L 10 4.5 M 10 15.5 L 10 17.5 M 2.5 10 L 4.5 10 M 15.5 10 L 17.5 10 M 4.7 4.7 L 6.1 6.1 M 13.9 13.9 L 15.3 15.3 M 4.7 15.3 L 6.1 13.9 M 13.9 6.1 L 15.3 4.7";
+                    selected: root.page == 5;
+                    clicked => { root.page = 5; }
+                }
+                Rectangle { height: 10px; }
 
                 HorizontalLayout {
                     padding-left: 10px;
@@ -1300,6 +1407,180 @@ export component AppWindow inherits Window {
                     item: resolver;
                     clicked => { root.set-resolver(resolver.id); }
                 }
+            }
+        }
+
+        if root.page == 4: Flickable {
+            content-height: apps-page.preferred-height;
+            apps-page := VerticalLayout {
+                width: parent.width;
+                padding: 44px;
+                padding-top: 40px;
+
+                VerticalLayout {
+                    spacing: 8px;
+                    padding-bottom: 20px;
+                    Text {
+                        text: "Apps";
+                        color: Theme.jet-50;
+                        font-size: 28px;
+                        font-weight: 700;
+                        letter-spacing: -0.4px;
+                    }
+                    Text {
+                        text: "Programs that used the internet since Carbon started, busiest first. Cut one off and it cannot connect anywhere until you let it back, even after a restart.";
+                        color: Theme.jet-300;
+                        font-size: 14px;
+                        wrap: word-wrap;
+                        max-width: 640px;
+                    }
+                }
+
+                if !root.has-apps: Text {
+                    text: "Waiting for the Carbon service.";
+                    color: Theme.jet-300;
+                    font-size: 14px;
+                }
+
+                if root.has-apps: HorizontalLayout {
+                    spacing: 16px;
+                    padding-bottom: 12px;
+                    search-box := Rectangle {
+                        horizontal-stretch: 1;
+                        max-width: 360px;
+                        height: 34px;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: search.has-focus ? Theme.jet-400 : Theme.jet-600;
+                        background: Theme.jet-900;
+                        search := TextInput {
+                            x: 12px;
+                            width: parent.width - 24px;
+                            height: parent.height;
+                            vertical-alignment: center;
+                            text <=> root.apps-search;
+                            color: Theme.jet-100;
+                            font-size: 13px;
+                            accessible-label: "Find an app";
+                            edited => { root.search-apps(self.text); }
+                        }
+                        if root.apps-search == "": Text {
+                            x: 12px;
+                            height: parent.height;
+                            vertical-alignment: center;
+                            text: "Find an app";
+                            color: Theme.jet-500;
+                            font-size: 13px;
+                        }
+                    }
+                    Text {
+                        vertical-alignment: center;
+                        text: root.apps-online + " online now" + (root.apps-blocked > 0 ? " \u{00b7} " + root.apps-blocked + " cut off" : "");
+                        color: Theme.jet-400;
+                        font-size: 13px;
+                    }
+                }
+                if root.has-apps: Hairline {}
+
+                if root.has-apps && root.apps.length == 0: VerticalLayout {
+                    padding-top: 20px;
+                    Text {
+                        text: root.apps-search == "" ? "No app has used the internet yet. They show up here as soon as they connect." : "No app matches that name.";
+                        color: Theme.jet-300;
+                        font-size: 14px;
+                        wrap: word-wrap;
+                    }
+                }
+                for app in root.apps: AppItem {
+                    item: app;
+                    act => { root.set-app-blocked(app.path, !app.blocked); }
+                }
+            }
+        }
+
+        if root.page == 5: Flickable {
+            content-height: settings-page.preferred-height;
+            settings-page := VerticalLayout {
+                width: parent.width;
+                padding: 44px;
+                padding-top: 40px;
+
+                Text {
+                    text: "Settings";
+                    color: Theme.jet-50;
+                    font-size: 28px;
+                    font-weight: 700;
+                    letter-spacing: -0.4px;
+                }
+
+                SectionTitle {
+                    text: "This window";
+                    note: "Protection runs as a Windows service, with or without this window. Closing the window keeps Carbon in the tray, next to the clock.";
+                }
+                HorizontalLayout {
+                    padding-top: 12px;
+                    padding-bottom: 12px;
+                    spacing: 14px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 2px;
+                        Text {
+                            text: "Open in the tray when Windows starts";
+                            color: Theme.jet-100;
+                            font-size: 14px;
+                        }
+                        Text {
+                            text: "So a catch shows up on screen the moment it happens.";
+                            color: Theme.jet-400;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Toggle {
+                            on: root.start-with-windows;
+                            accessible-label: "Open in the tray when Windows starts";
+                            clicked => { root.set-start-with-windows(!root.start-with-windows); }
+                        }
+                    }
+                }
+                Hairline {}
+
+                SectionTitle {
+                    text: "About Carbon";
+                    note: "Free and open source under the GPL 3.0.";
+                }
+                HorizontalLayout {
+                    padding-top: 12px;
+                    padding-bottom: 12px;
+                    spacing: 14px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 2px;
+                        Text {
+                            text: "App " + root.app-version + " \u{00b7} " + root.service;
+                            color: Theme.jet-100;
+                            font-size: 14px;
+                        }
+                        Text {
+                            text: "The logs say what the service did, if you need to report a problem.";
+                            color: Theme.jet-400;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Button {
+                            label: "Open the logs";
+                            clicked => { root.open-logs(); }
+                        }
+                    }
+                }
+                Hairline {}
             }
         }
     }

@@ -7,9 +7,12 @@
 
 #![windows_subsystem = "windows"]
 
+mod shell;
 mod view;
 
+use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -22,8 +25,27 @@ slint::include_modules!();
 /// nothing else changes.
 const CLOCK_TICK: Duration = Duration::from_secs(15);
 
+/// The newest catch already shown, so the window comes up once per catch.
+static LAST_CATCH: AtomicI64 = AtomicI64::new(-1);
+
+thread_local! {
+    /// What the user typed in the apps page's search box, lowercased.
+    static SEARCH: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let window = AppWindow::new()?;
+
+    // A second launch only asks this one to show its window.
+    let weak = window.as_weak();
+    if !shell::claim_single_instance(move || {
+        let _ = weak.upgrade_in_event_loop(|window| bring_up(&window));
+    }) {
+        return Ok(());
+    }
+    let start_in_tray = std::env::args().any(|arg| arg == shell::TRAY_FLAG);
+    window.set_app_version(env!("CARGO_PKG_VERSION").into());
+    window.set_start_with_windows(shell::starts_with_windows());
 
     // The latest state, shared with the clock so it can redraw relative times.
     let latest: Arc<Mutex<Option<AppState>>> = Arc::default();
@@ -34,13 +56,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let client = carbon_client::start("carbon-ui-slint", move |state| {
         *store.lock().expect("state lock") = Some(state.clone());
         let screen = view::Screen::from_state(state, unix_now());
-        let _ = weak.upgrade_in_event_loop(move |window| show(&window, screen));
+        let catch = screen.catch_alert.as_ref().map_or(-1, |alert| alert.id as i64);
+        let _ = weak.upgrade_in_event_loop(move |window| {
+            show(&window, screen);
+            // A new program waiting for a decision brings the window up,
+            // even from the tray.
+            if catch >= 0 && LAST_CATCH.swap(catch, Ordering::Relaxed) != catch {
+                window.set_page(0);
+                bring_up(&window);
+            }
+        });
     })?;
 
     let clock = slint::Timer::default();
     let weak = window.as_weak();
+    let clock_state = latest.clone();
     clock.start(slint::TimerMode::Repeated, CLOCK_TICK, move || {
-        let (Some(window), Some(state)) = (weak.upgrade(), latest.lock().expect("state lock").clone()) else {
+        let (Some(window), Some(state)) = (weak.upgrade(), clock_state.lock().expect("state lock").clone()) else {
             return;
         };
         show(&window, view::Screen::from_state(&state, unix_now()));
@@ -71,9 +103,64 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     let actions = client.clone();
     window.on_set_resolver(move |id| send(&actions, Request::SetShieldResolver { id: id.into() }));
+    let actions = client.clone();
+    window.on_set_app_blocked(move |path, blocked| {
+        send(&actions, Request::SetAppBlocked { path: path.into(), blocked });
+    });
 
-    window.run()?;
+    let weak = window.as_weak();
+    window.on_search_apps(move |text| {
+        SEARCH.with(|search| *search.borrow_mut() = text.to_lowercase());
+        if let (Some(window), Some(state)) = (weak.upgrade(), latest.lock().expect("state lock").clone()) {
+            show(&window, view::Screen::from_state(&state, unix_now()));
+        }
+    });
+    let weak = window.as_weak();
+    window.on_set_start_with_windows(move |on| {
+        if let Err(e) = shell::set_starts_with_windows(on) {
+            eprintln!("cannot change the sign-in entry: {e}");
+        }
+        if let Some(window) = weak.upgrade() {
+            window.set_start_with_windows(shell::starts_with_windows());
+        }
+    });
+    window.on_open_logs(shell::open_logs);
+
+    let weak = window.as_weak();
+    let tray = shell::start_tray(move |action| {
+        let weak = weak.clone();
+        let _ = slint::invoke_from_event_loop(move || match action {
+            shell::TrayAction::Open => {
+                if let Some(window) = weak.upgrade() {
+                    bring_up(&window);
+                }
+            }
+            shell::TrayAction::Exit => {
+                let _ = slint::quit_event_loop();
+            }
+        });
+    });
+    match tray {
+        Ok(()) => {
+            // Closing the window keeps the app in the tray.
+            window.window().on_close_requested(|| slint::CloseRequestResponse::HideWindow);
+            if !start_in_tray {
+                window.show()?;
+            }
+            slint::run_event_loop_until_quit()?;
+        }
+        Err(e) => {
+            eprintln!("no tray icon, closing the window will close the app: {e}");
+            window.run()?;
+        }
+    }
     Ok(())
+}
+
+/// Shows the window and puts it in front.
+fn bring_up(window: &AppWindow) {
+    let _ = window.show();
+    window.window().set_minimized(false);
 }
 
 /// Fire and forget: the new state arrives as an event, so only failures
@@ -95,6 +182,7 @@ fn model<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
 }
 
 fn show(window: &AppWindow, screen: view::Screen) {
+    shell::show_state(screen.tone, &screen.headline);
     window.set_headline(screen.headline.into());
     window.set_detail(screen.detail.into());
     window.set_tone(screen.tone as i32);
@@ -169,6 +257,7 @@ fn show(window: &AppWindow, screen: view::Screen) {
     ));
 
     show_shield(window, screen.shield);
+    show_apps(window, screen.apps);
 
     window.set_has_baits(screen.baits.is_some());
     window.set_baits(model(
@@ -230,6 +319,29 @@ fn show_shield(window: &AppWindow, shield: Option<view::ShieldView>) {
             .resolvers
             .into_iter()
             .map(|r| ResolverRow { id: r.id.into(), title: r.title.into(), blurb: r.blurb.into(), chosen: r.chosen })
+            .collect(),
+    ));
+}
+
+fn show_apps(window: &AppWindow, apps: Option<Vec<view::AppLine>>) {
+    window.set_has_apps(apps.is_some());
+    let apps = apps.unwrap_or_default();
+    window.set_apps_online(apps.iter().filter(|a| a.online).count() as i32);
+    window.set_apps_blocked(apps.iter().filter(|a| a.blocked).count() as i32);
+    let search = SEARCH.with(|search| search.borrow().clone());
+    window.set_apps(model(
+        apps.into_iter()
+            .filter(|a| search.is_empty() || a.name.to_lowercase().contains(&search) || a.path.to_lowercase().contains(&search))
+            .map(|a| AppRow {
+                path: a.path.into(),
+                name: a.name.into(),
+                detail: a.detail.into(),
+                hosts: a.hosts.into(),
+                online: a.online,
+                blocked: a.blocked,
+                can_block: a.can_block,
+                note: a.note.into(),
+            })
             .collect(),
     ));
 }

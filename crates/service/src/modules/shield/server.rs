@@ -52,6 +52,7 @@ pub struct Answerer {
     pub stats: Arc<Mutex<Stats>>,
     /// Set when a site is blocked, so the module tells the front ends.
     pub changed: Arc<AtomicBool>,
+    pub names: Arc<super::names::NameBook>,
 }
 
 /// Serves until the service stops. Must run inside the tokio runtime.
@@ -145,6 +146,7 @@ impl Answerer {
                 return reply_with(&request, ResponseCode::ServFail);
             }
         };
+        self.names.learn(&name, &reply);
         if udp && reply.len() > request.max_payload() as usize {
             // Too big for UDP: say so, and Windows asks again over TCP.
             return Message::from_vec(&reply).ok()?.truncate().to_vec().ok();

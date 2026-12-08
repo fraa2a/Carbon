@@ -20,6 +20,7 @@ mod logging;
 mod modules;
 mod service_host;
 mod status;
+mod system;
 
 use anyhow::{Result, bail};
 

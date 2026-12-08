@@ -49,7 +49,7 @@ pub(crate) async fn run(
     on_change: OnChange,
 ) {
     let mut cell = StateCell {
-        state: AppState { connection: Connection::Connecting, status: None, baits: None, baits_checked_at: None, catches: None, shield: None },
+        state: AppState { connection: Connection::Connecting, status: None, baits: None, baits_checked_at: None, catches: None, shield: None, apps: None },
         on_change,
     };
     (cell.on_change)(&cell.state);
@@ -70,6 +70,7 @@ pub(crate) async fn run(
             s.baits_checked_at = None;
             s.catches = None;
             s.shield = None;
+            s.apps = None;
         });
         if !wait_before_retry(&mut inbox).await {
             return;
@@ -128,6 +129,7 @@ async fn session(
         Request::ListBaits,
         Request::ListCatches,
         Request::GetShield,
+        Request::ListApps,
     ];
     for request in opening {
         let id = next_id;
@@ -202,6 +204,10 @@ fn handle_message(
                     let shield = shield.clone();
                     cell.update(|s| s.shield = Some(shield));
                 }
+                Ok(Response::Apps { apps }) => {
+                    let apps = apps.clone();
+                    cell.update(|s| s.apps = Some(apps));
+                }
                 Err(error) if id == 1 => return Err(error.to_string()),
                 Err(_) => {}
             }
@@ -217,6 +223,9 @@ fn handle_message(
         }
         ServerMessage::Event { event: Event::ShieldChanged { shield } } => {
             cell.update(|s| s.shield = Some(shield));
+        }
+        ServerMessage::Event { event: Event::AppsChanged { apps } } => {
+            cell.update(|s| s.apps = Some(apps));
         }
         ServerMessage::Event { event: Event::BaitsChanged { baits, checked_at } } => {
             cell.update(|s| {
