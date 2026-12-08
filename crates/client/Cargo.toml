@@ -1,0 +1,12 @@
+[package]
+name = "carbon-client"
+description = "Connects any Carbon front end to the service and keeps its state current"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+carbon-proto = { workspace = true, features = ["io"] }
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true

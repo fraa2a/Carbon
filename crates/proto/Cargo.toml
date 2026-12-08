@@ -1,0 +1,17 @@
+[package]
+name = "carbon-proto"
+description = "The contract between the Carbon service and any user interface"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, optional = true }
+
+[features]
+# Async line reading and writing over any tokio stream. Off for front ends
+# that do not use tokio.
+io = ["dep:tokio"]

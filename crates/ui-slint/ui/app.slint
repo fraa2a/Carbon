@@ -1,0 +1,135 @@
+// Phase 0 shell: shows the live connection and module health.
+// The full design comes in phase 4; the properties below are the whole
+// contract between this file and Rust.
+
+export struct ModuleRow {
+    name: string,
+    state: string,
+    tone: int, // 0 neutral, 1 good, 2 warn, 3 bad
+}
+
+global Palette {
+    out property <color> ink: #07090a;
+    out property <color> panel: #0e1213;
+    out property <color> line: #1b2224;
+    out property <color> text: #e9efec;
+    out property <color> muted: #8a9893;
+
+    public pure function tone-color(tone: int) -> color {
+        if tone == 1 { return #3ddc97; }
+        if tone == 2 { return #f2c14e; }
+        if tone == 3 { return #ff6b5e; }
+        return #8a9893;
+    }
+}
+
+component StatusDot inherits Rectangle {
+    in property <int> tone;
+    width: 14px;
+    height: self.width;
+    border-radius: self.width / 2;
+    background: Palette.tone-color(tone);
+    animate background { duration: 300ms; easing: ease-out; }
+
+    // Soft halo so the state reads at a glance.
+    Rectangle {
+        width: parent.width * 2.4;
+        height: self.width;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: self.width / 2;
+        background: Palette.tone-color(tone).with-alpha(0.16);
+        animate background { duration: 300ms; easing: ease-out; }
+    }
+}
+
+component ModuleLine inherits Rectangle {
+    in property <ModuleRow> item;
+    height: 48px;
+    border-radius: 10px;
+    background: Palette.panel;
+    border-width: 1px;
+    border-color: Palette.line;
+
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 12px;
+        alignment: stretch;
+
+        Rectangle {
+            width: 8px;
+            Rectangle {
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                background: Palette.tone-color(root.item.tone);
+            }
+        }
+        Text {
+            text: root.item.name;
+            color: Palette.text;
+            font-size: 14px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.item.state;
+            color: Palette.muted;
+            font-size: 13px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    in property <string> headline: "Connecting";
+    in property <string> detail: "Reaching the Carbon service.";
+    in property <int> tone: 0;
+    in property <[ModuleRow]> modules;
+
+    title: "Carbon";
+    preferred-width: 960px;
+    preferred-height: 620px;
+    min-width: 520px;
+    min-height: 380px;
+    background: Palette.ink;
+
+    VerticalLayout {
+        padding: 48px;
+        spacing: 28px;
+        alignment: start;
+
+        HorizontalLayout {
+            spacing: 20px;
+            alignment: start;
+            StatusDot {
+                tone: root.tone;
+                y: (parent.height - self.height) / 2;
+            }
+            Text {
+                text: root.headline;
+                color: Palette.text;
+                font-size: 56px;
+                font-weight: 700;
+                letter-spacing: -1.5px;
+            }
+        }
+
+        Text {
+            text: root.detail;
+            color: Palette.muted;
+            font-size: 15px;
+            wrap: word-wrap;
+        }
+
+        VerticalLayout {
+            spacing: 8px;
+            max-width: 560px;
+            for row in root.modules: ModuleLine { item: row; }
+        }
+    }
+}

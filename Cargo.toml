@@ -1,0 +1,29 @@
+[workspace]
+resolver = "3"
+members = ["crates/proto", "crates/client", "crates/service", "crates/ui-slint"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+carbon-proto = { path = "crates/proto" }
+carbon-client = { path = "crates/client" }
+
+anyhow = "1.0.105"
+thiserror = "2.0.21"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.157"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+windows-service = "0.8.1"
+windows = "0.101.0"
+slint = { version = "1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software"] }
+slint-build = "1.19.1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

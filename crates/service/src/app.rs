@@ -1,0 +1,43 @@
+//! Starts every module and keeps the status current until shutdown.
+
+use std::future::Future;
+use std::time::Duration;
+
+use crate::modules::{self, ModuleContext};
+use crate::status::StatusHub;
+
+/// How often module health is re-read, to catch changes a module did not
+/// announce itself.
+const HEALTH_INTERVAL: Duration = Duration::from_secs(5);
+
+pub async fn run(shutdown: impl Future<Output = ()>) -> anyhow::Result<()> {
+    tracing::info!("Carbon service {} starting", env!("CARGO_PKG_VERSION"));
+
+    let modules = modules::all();
+    let status = StatusHub::new(modules.clone());
+    let context = ModuleContext { status: status.clone() };
+
+    for module in &modules {
+        match module.start(context.clone()) {
+            Ok(()) => tracing::info!(module = module.id(), "started"),
+            Err(e) => {
+                tracing::error!(module = module.id(), "failed to start: {e:#}");
+                status.mark_start_failed(module.id(), format!("{e:#}"));
+            }
+        }
+    }
+    status.publish_if_changed();
+
+    let watcher = status.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(HEALTH_INTERVAL);
+        loop {
+            tick.tick().await;
+            watcher.publish_if_changed();
+        }
+    });
+
+    shutdown.await;
+    tracing::info!("Carbon service stopping");
+    Ok(())
+}

@@ -1,0 +1,33 @@
+use std::fs::{self, OpenOptions};
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use tracing_subscriber::EnvFilter;
+
+fn filter() -> EnvFilter {
+    EnvFilter::try_from_env("CARBON_LOG").unwrap_or_else(|_| EnvFilter::new("info"))
+}
+
+pub fn to_console() {
+    tracing_subscriber::fmt().with_env_filter(filter()).init();
+}
+
+/// The service has no console, so it writes to
+/// `%ProgramData%\Carbon\logs\service.log`.
+pub fn to_file() -> std::io::Result<PathBuf> {
+    let dir = data_dir().join("logs");
+    fs::create_dir_all(&dir)?;
+    let path = dir.join("service.log");
+    let file = OpenOptions::new().create(true).append(true).open(&path)?;
+    tracing_subscriber::fmt()
+        .with_env_filter(filter())
+        .with_ansi(false)
+        .with_writer(Mutex::new(file))
+        .init();
+    Ok(path)
+}
+
+pub fn data_dir() -> PathBuf {
+    let base = std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into());
+    PathBuf::from(base).join("Carbon")
+}

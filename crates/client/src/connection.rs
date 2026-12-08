@@ -1,0 +1,199 @@
+//! The connection loop: connect, introduce, follow status, reconnect.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use carbon_proto::io::{IoError, read_frame, write_frame};
+use carbon_proto::{
+    ClientMessage, Event, Outcome, PIPE_NAME, PROTOCOL_VERSION, Request, Response, ServerMessage,
+};
+use tokio::io::BufReader;
+use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
+use tokio::sync::{mpsc, oneshot};
+
+use crate::{AppState, ClientError, Command, Connection};
+
+const RETRY_DELAY: Duration = Duration::from_secs(1);
+const ERROR_FILE_NOT_FOUND: i32 = 2;
+const ERROR_PIPE_BUSY: i32 = 231;
+
+type OnChange = Arc<dyn Fn(&AppState) + Send + Sync>;
+type Pending = HashMap<u64, oneshot::Sender<Result<Response, ClientError>>>;
+
+struct StateCell {
+    state: AppState,
+    on_change: OnChange,
+}
+
+impl StateCell {
+    fn update(&mut self, change: impl FnOnce(&mut AppState)) {
+        let before = self.state.clone();
+        change(&mut self.state);
+        if self.state != before {
+            (self.on_change)(&self.state);
+        }
+    }
+}
+
+/// Why a session ended.
+enum Ended {
+    /// Every handle was dropped: stop for good.
+    ShutDown,
+    Lost(String),
+}
+
+pub(crate) async fn run(
+    client_name: String,
+    mut inbox: mpsc::UnboundedReceiver<Command>,
+    on_change: OnChange,
+) {
+    let mut cell = StateCell {
+        state: AppState { connection: Connection::Connecting, status: None },
+        on_change,
+    };
+    (cell.on_change)(&cell.state);
+
+    loop {
+        let reason = match open_pipe().await {
+            Ok(pipe) => match session(pipe, &client_name, &mut inbox, &mut cell).await {
+                Ended::ShutDown => return,
+                Ended::Lost(reason) => reason,
+            },
+            Err(reason) => reason,
+        };
+        tracing::debug!(%reason, "not connected to the service");
+        cell.update(|s| {
+            s.connection = Connection::Unavailable { reason };
+            s.status = None;
+        });
+        if !wait_before_retry(&mut inbox).await {
+            return;
+        }
+    }
+}
+
+async fn open_pipe() -> Result<NamedPipeClient, String> {
+    loop {
+        match ClientOptions::new().open(PIPE_NAME) {
+            Ok(pipe) => return Ok(pipe),
+            // Every server instance is taken: another one appears in a moment.
+            Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Err(e) if e.raw_os_error() == Some(ERROR_FILE_NOT_FOUND) => {
+                return Err("the Carbon service is not running".into());
+            }
+            Err(e) => return Err(format!("cannot open the service pipe: {e}")),
+        }
+    }
+}
+
+/// Waits out the retry delay, refusing any request sent meanwhile.
+/// Returns false when every handle was dropped.
+async fn wait_before_retry(inbox: &mut mpsc::UnboundedReceiver<Command>) -> bool {
+    let delay = tokio::time::sleep(RETRY_DELAY);
+    tokio::pin!(delay);
+    loop {
+        tokio::select! {
+            _ = &mut delay => return true,
+            command = inbox.recv() => match command {
+                Some(command) => { let _ = command.reply.send(Err(ClientError::Disconnected)); }
+                None => return false,
+            },
+        }
+    }
+}
+
+async fn session(
+    pipe: NamedPipeClient,
+    client_name: &str,
+    inbox: &mut mpsc::UnboundedReceiver<Command>,
+    cell: &mut StateCell,
+) -> Ended {
+    let (read_half, mut writer) = tokio::io::split(pipe);
+    let mut reader = BufReader::new(read_half);
+    let mut pending = Pending::new();
+    let mut next_id: u64 = 1;
+
+    // Neither opening request has a waiter: handle_message turns their
+    // replies into state, as it does for every hello and status reply.
+    let opening = [
+        Request::Hello { client: client_name.to_owned(), protocol_version: PROTOCOL_VERSION },
+        Request::GetStatus,
+    ];
+    for request in opening {
+        let id = next_id;
+        next_id += 1;
+        if let Err(e) = write_frame(&mut writer, &ClientMessage { id, request }).await {
+            return Ended::Lost(describe(e));
+        }
+    }
+
+    let ended = loop {
+        tokio::select! {
+            command = inbox.recv() => {
+                let Some(Command { request, reply }) = command else { break Ended::ShutDown };
+                let id = next_id;
+                next_id += 1;
+                if let Err(e) = write_frame(&mut writer, &ClientMessage { id, request }).await {
+                    let _ = reply.send(Err(ClientError::Disconnected));
+                    break Ended::Lost(describe(e));
+                }
+                pending.insert(id, reply);
+            }
+            frame = read_frame::<ServerMessage, _>(&mut reader) => match frame {
+                Ok(Some(message)) => {
+                    if let Err(reason) = handle_message(message, &mut pending, cell) {
+                        break Ended::Lost(reason);
+                    }
+                }
+                Ok(None) => break Ended::Lost("the service closed the connection".into()),
+                Err(e) => break Ended::Lost(describe(e)),
+            },
+        }
+    };
+
+    for (_, reply) in pending.drain() {
+        let _ = reply.send(Err(ClientError::Disconnected));
+    }
+    ended
+}
+
+fn handle_message(
+    message: ServerMessage,
+    pending: &mut Pending,
+    cell: &mut StateCell,
+) -> Result<(), String> {
+    match message {
+        ServerMessage::Reply { id, outcome } => {
+            let result = match outcome {
+                Outcome::Ok(response) => Ok(response),
+                Outcome::Error(error) => Err(error),
+            };
+            match &result {
+                // The hello reply (id 1) has no waiter: it only confirms the session.
+                Ok(Response::Hello { .. }) => {
+                    cell.update(|s| s.connection = Connection::Connected);
+                }
+                Ok(Response::Status { status }) => {
+                    let status = status.clone();
+                    cell.update(|s| s.status = Some(status));
+                }
+                Err(error) if id == 1 => return Err(error.to_string()),
+                Err(_) => {}
+            }
+            if let Some(reply) = pending.remove(&id) {
+                let _ = reply.send(result.map_err(ClientError::from));
+            }
+        }
+        ServerMessage::Event { event: Event::StatusChanged { status } } => {
+            cell.update(|s| s.status = Some(status));
+        }
+    }
+    Ok(())
+}
+
+fn describe(error: IoError) -> String {
+    format!("lost the service connection: {error}")
+}

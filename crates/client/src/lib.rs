@@ -1,0 +1,98 @@
+//! Connects a front end to the Carbon service and keeps an [`AppState`] current.
+//!
+//! The crate knows nothing about any UI toolkit. A front end calls [`start`]
+//! with a callback, draws whatever [`AppState`] it receives, and sends actions
+//! through the returned [`ClientHandle`]. Swapping Slint for a webview means
+//! writing a new callback, not touching this crate or the service.
+
+mod connection;
+
+use std::sync::Arc;
+
+pub use carbon_proto::{
+    ModuleHealth, ModuleState, Protection, ProtoError, Request, Response, ServiceStatus,
+};
+use tokio::sync::{mpsc, oneshot};
+
+/// Everything a front end needs to draw itself.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AppState {
+    pub connection: Connection,
+    /// The last status the service sent. `None` until the first one arrives
+    /// and again after the connection is lost, so a UI never shows stale data
+    /// as if it were live.
+    pub status: Option<ServiceStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Connection {
+    Connecting,
+    Connected,
+    /// The service is not reachable. The client keeps retrying on its own.
+    Unavailable { reason: String },
+}
+
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum ClientError {
+    #[error("not connected to the Carbon service")]
+    Disconnected,
+    #[error(transparent)]
+    Service(#[from] ProtoError),
+    #[error("the client has shut down")]
+    ShutDown,
+}
+
+pub(crate) struct Command {
+    request: Request,
+    reply: oneshot::Sender<Result<Response, ClientError>>,
+}
+
+/// Sends requests to the service. Cheap to clone; the connection stops when
+/// the last handle is dropped.
+#[derive(Clone)]
+pub struct ClientHandle {
+    commands: mpsc::UnboundedSender<Command>,
+    runtime: tokio::runtime::Handle,
+}
+
+impl ClientHandle {
+    pub async fn request(&self, request: Request) -> Result<Response, ClientError> {
+        let (reply, answer) = oneshot::channel();
+        self.commands
+            .send(Command { request, reply })
+            .map_err(|_| ClientError::ShutDown)?;
+        answer.await.map_err(|_| ClientError::ShutDown)?
+    }
+
+    /// For front ends without an async runtime: runs the request on the
+    /// client's own thread and calls `done` there with the result.
+    pub fn request_with<F>(&self, request: Request, done: F)
+    where
+        F: FnOnce(Result<Response, ClientError>) + Send + 'static,
+    {
+        let this = self.clone();
+        self.runtime.spawn(async move { done(this.request(request).await) });
+    }
+}
+
+/// Starts the connection on a background thread. `on_change` runs on that
+/// thread every time the state changes; a UI should hand the state over to
+/// its own UI thread from there.
+pub fn start<F>(client_name: &str, on_change: F) -> std::io::Result<ClientHandle>
+where
+    F: Fn(&AppState) + Send + Sync + 'static,
+{
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let handle = runtime.handle().clone();
+    let (commands, inbox) = mpsc::unbounded_channel();
+    let client_name = client_name.to_owned();
+    let on_change: Arc<dyn Fn(&AppState) + Send + Sync> = Arc::new(on_change);
+
+    std::thread::Builder::new()
+        .name("carbon-client".into())
+        .spawn(move || runtime.block_on(connection::run(client_name, inbox, on_change)))?;
+
+    Ok(ClientHandle { commands, runtime: handle })
+}

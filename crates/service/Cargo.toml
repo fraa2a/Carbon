@@ -1,0 +1,23 @@
+[package]
+name = "carbon-service"
+description = "The Carbon Windows service: baits, detection, response and NetShield"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "carbon-svc"
+path = "src/main.rs"
+
+[dependencies]
+carbon-proto = { workspace = true, features = ["io"] }
+anyhow.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+windows-service.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+] }

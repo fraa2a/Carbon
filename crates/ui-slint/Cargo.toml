@@ -1,0 +1,17 @@
+[package]
+name = "carbon-ui-slint"
+description = "The Carbon desktop app, drawn with Slint"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "carbon"
+path = "src/main.rs"
+
+[dependencies]
+carbon-client.workspace = true
+slint.workspace = true
+
+[build-dependencies]
+slint-build.workspace = true
