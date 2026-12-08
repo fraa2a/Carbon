@@ -11,12 +11,14 @@
 //! - service to client: [`ServerMessage`], either a reply to a request id or an event.
 
 mod baits;
+mod catches;
 mod framing;
 #[cfg(feature = "io")]
 pub mod io;
 mod status;
 
 pub use baits::{BaitCategory, BaitInfo, Placement, PlacementState};
+pub use catches::{CatchAction, CatchInfo, CatchState};
 pub use framing::{FrameError, MAX_FRAME_BYTES, decode_frame, encode_frame};
 pub use status::{ModuleHealth, ModuleState, Protection, ServiceStatus};
 
@@ -48,6 +50,10 @@ pub enum Request {
     ReplantBait { id: String },
     /// Runs the bait health check now instead of waiting for the next one.
     CheckBaits,
+    /// Every program Carbon caught, newest first.
+    ListCatches,
+    /// The user's decision about one catch.
+    ResolveCatch { id: u64, action: CatchAction },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -76,6 +82,7 @@ pub enum Response {
         #[serde(default)]
         checked_at: Option<u64>,
     },
+    Catches { catches: Vec<CatchInfo> },
 }
 
 /// Pushed by the service without being asked, to every connected front end.
@@ -88,6 +95,8 @@ pub enum Event {
         #[serde(default)]
         checked_at: Option<u64>,
     },
+    /// Sent when a program is caught and after every decision.
+    CatchesChanged { catches: Vec<CatchInfo> },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

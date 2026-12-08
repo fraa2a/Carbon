@@ -13,6 +13,7 @@ use tokio::sync::broadcast;
 use crate::status::StatusHub;
 
 pub mod baits;
+pub mod guard;
 pub mod link;
 
 /// The answer to a request, computed off the pipe's task.
@@ -50,9 +51,15 @@ pub struct ModuleContext {
     /// Everything pushed to front ends goes through here.
     pub events: broadcast::Sender<Event>,
     pub modules: Arc<[Arc<dyn Module>]>,
+    /// Planted bait files: written by the baits module, read by the guard.
+    pub bait_index: Arc<baits::index::BaitIndex>,
 }
 
 /// The modules this build ships, in start order.
 pub fn all() -> Vec<Arc<dyn Module>> {
-    vec![Arc::new(link::FrontEndLink::default()), Arc::new(baits::Baits::default())]
+    vec![
+        Arc::new(link::FrontEndLink::default()),
+        Arc::new(baits::Baits::default()),
+        Arc::new(guard::Guard::default()),
+    ]
 }

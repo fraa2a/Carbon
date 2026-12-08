@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use carbon_client::{AppState, ClientHandle, Request};
+use carbon_client::{AppState, CatchAction, ClientHandle, Request};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 slint::include_modules!();
@@ -54,6 +54,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     window.on_replant_bait(move |id| send(&actions, Request::ReplantBait { id: id.into() }));
     let actions = client.clone();
     window.on_check_now(move || send(&actions, Request::CheckBaits));
+    let actions = client.clone();
+    window.on_resolve_catch(move |id, remove| {
+        let action = if remove { CatchAction::Remove } else { CatchAction::Allow };
+        send(&actions, Request::ResolveCatch { id: id as u64, action });
+    });
 
     window.run()?;
     Ok(())
@@ -121,6 +126,35 @@ fn show(window: &AppWindow, screen: view::Screen) {
         }
         None => window.set_alert_bait(SharedString::new()),
     }
+
+    match screen.catch_alert {
+        Some(alert) => {
+            window.set_catch_title(alert.title.into());
+            window.set_catch_detail(alert.detail.into());
+            window.set_catch_id(alert.id as i32);
+        }
+        None => window.set_catch_id(-1),
+    }
+    window.set_waiting(screen.waiting as i32);
+    window.set_has_history(screen.history.is_some());
+    window.set_history(model(
+        screen
+            .history
+            .unwrap_or_default()
+            .into_iter()
+            .map(|c| CatchRow {
+                id: c.id as i32,
+                process: c.process.into(),
+                what: c.what.into(),
+                path: c.path.into(),
+                state: c.state.into(),
+                tone: c.tone as i32,
+                waiting: c.waiting,
+                removed: c.removed,
+                note: c.note.into(),
+            })
+            .collect(),
+    ));
 
     window.set_has_baits(screen.baits.is_some());
     window.set_baits(model(

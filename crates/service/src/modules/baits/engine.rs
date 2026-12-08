@@ -146,6 +146,18 @@ impl Engine {
 
     /// Removes every planted bait, for uninstalling. Returns how many files
     /// were removed and the ones left because something changed them.
+    /// Every file Carbon planted, with its bait id and title, for the guard.
+    pub fn planted_files(&self) -> Vec<(PathBuf, String, String)> {
+        self.store
+            .planted
+            .iter()
+            .flat_map(|entry| {
+                let title = catalog::find(&entry.bait).map_or(entry.bait.as_str(), |spec| spec.title);
+                entry.files.iter().map(move |file| (file.path.clone(), entry.bait.clone(), title.to_owned()))
+            })
+            .collect()
+    }
+
     pub fn remove_all(&mut self) -> (usize, Vec<PathBuf>) {
         let mut removed = 0;
         let mut kept = Vec::new();

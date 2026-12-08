@@ -1,0 +1,143 @@
+//! Decides whether a program that opened a bait is acted on.
+//!
+//! The rule is "anything that opens a bait is a thief", with three kinds of
+//! exception: Windows itself (Explorer previews, the search indexer,
+//! Defender scanning new files), Carbon, and programs the user let run.
+//! Windows' own script hosts are not exceptions: a stealer written as a
+//! script runs inside them.
+
+use std::path::{Path, PathBuf};
+
+/// Programs shipped with Windows that run other people's code or that a
+/// person uses to open a file. Caught like any other program, but never put
+/// in quarantine or blocked from the internet as a whole, since Windows needs
+/// them.
+const WINDOWS_HOSTS: &[&str] = &[
+    "powershell.exe",
+    "powershell_ise.exe",
+    "pwsh.exe",
+    "cmd.exe",
+    "wscript.exe",
+    "cscript.exe",
+    "mshta.exe",
+    "rundll32.exe",
+    "regsvr32.exe",
+    "certutil.exe",
+    "curl.exe",
+    "bitsadmin.exe",
+    "msbuild.exe",
+    "installutil.exe",
+    "regasm.exe",
+    "regsvcs.exe",
+    "forfiles.exe",
+    "notepad.exe",
+    "wordpad.exe",
+    "write.exe",
+];
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// Not a thief. The reason is only logged.
+    Ignore(&'static str),
+    /// Stop it. `windows_host` means it is one of Windows' own programs.
+    Act { windows_host: bool },
+}
+
+pub struct Rules {
+    windows_dir: PathBuf,
+    defender_dirs: Vec<PathBuf>,
+    own_pid: u32,
+}
+
+impl Rules {
+    pub fn from_env() -> Self {
+        let env = |name: &str, default: &str| PathBuf::from(std::env::var(name).unwrap_or_else(|_| default.into()));
+        let program_data = env("ProgramData", r"C:\ProgramData");
+        let program_files = env("ProgramFiles", r"C:\Program Files");
+        Rules {
+            windows_dir: env("SystemRoot", r"C:\Windows"),
+            defender_dirs: vec![
+                program_data.join(r"Microsoft\Windows Defender"),
+                program_files.join("Windows Defender"),
+                program_files.join("Windows Defender Advanced Threat Protection"),
+            ],
+            own_pid: std::process::id(),
+        }
+    }
+
+    /// `trusted` is true when the user let this exact program run before.
+    pub fn judge(&self, pid: u32, path: Option<&Path>, trusted: bool) -> Verdict {
+        if pid <= 4 {
+            return Verdict::Ignore("Windows kernel");
+        }
+        if pid == self.own_pid {
+            return Verdict::Ignore("Carbon itself");
+        }
+        // Protected system processes do not tell their path. Normal programs,
+        // stealers included, always do.
+        let Some(path) = path else { return Verdict::Ignore("protected system process") };
+        if self.defender_dirs.iter().any(|dir| starts_with(path, dir)) {
+            return Verdict::Ignore("Microsoft Defender");
+        }
+        if trusted {
+            return Verdict::Ignore("the user trusts it");
+        }
+        if starts_with(path, &self.windows_dir) {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_ascii_lowercase();
+            return if WINDOWS_HOSTS.contains(&name.as_str()) {
+                Verdict::Act { windows_host: true }
+            } else {
+                Verdict::Ignore("part of Windows")
+            };
+        }
+        Verdict::Act { windows_host: false }
+    }
+}
+
+/// Case-insensitive, whole path components only.
+fn starts_with(path: &Path, dir: &Path) -> bool {
+    let mut path = path.components();
+    dir.components().all(|d| {
+        path.next()
+            .is_some_and(|p| p.as_os_str().to_string_lossy().eq_ignore_ascii_case(&d.as_os_str().to_string_lossy()))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rules() -> Rules {
+        Rules {
+            windows_dir: PathBuf::from(r"C:\Windows"),
+            defender_dirs: vec![PathBuf::from(r"C:\ProgramData\Microsoft\Windows Defender")],
+            own_pid: 1000,
+        }
+    }
+
+    #[test]
+    fn windows_and_defender_pass_but_script_hosts_do_not() {
+        let r = rules();
+        let judge = |path: &str| r.judge(2000, Some(Path::new(path)), false);
+        assert_eq!(judge(r"C:\WINDOWS\explorer.exe"), Verdict::Ignore("part of Windows"));
+        assert_eq!(judge(r"C:\Windows\System32\SearchProtocolHost.exe"), Verdict::Ignore("part of Windows"));
+        assert_eq!(
+            judge(r"C:\ProgramData\Microsoft\Windows Defender\Platform\4.18\MsMpEng.exe"),
+            Verdict::Ignore("Microsoft Defender")
+        );
+        assert_eq!(
+            judge(r"C:\Windows\System32\WindowsPowerShell\v1.0\PowerShell.exe"),
+            Verdict::Act { windows_host: true }
+        );
+        assert_eq!(judge(r"C:\Users\x\AppData\Local\Temp\stealer.exe"), Verdict::Act { windows_host: false });
+        // A folder that only looks like the Windows folder is not it.
+        assert_eq!(judge(r"C:\WindowsApps\x.exe"), Verdict::Act { windows_host: false });
+    }
+
+    #[test]
+    fn own_process_and_trusted_programs_pass() {
+        let r = rules();
+        assert_eq!(r.judge(1000, Some(Path::new(r"C:\x\carbon-svc.exe")), false), Verdict::Ignore("Carbon itself"));
+        assert_eq!(r.judge(2000, Some(Path::new(r"C:\x\backup.exe")), true), Verdict::Ignore("the user trusts it"));
+    }
+}

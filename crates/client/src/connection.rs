@@ -49,7 +49,7 @@ pub(crate) async fn run(
     on_change: OnChange,
 ) {
     let mut cell = StateCell {
-        state: AppState { connection: Connection::Connecting, status: None, baits: None, baits_checked_at: None },
+        state: AppState { connection: Connection::Connecting, status: None, baits: None, baits_checked_at: None, catches: None },
         on_change,
     };
     (cell.on_change)(&cell.state);
@@ -68,6 +68,7 @@ pub(crate) async fn run(
             s.status = None;
             s.baits = None;
             s.baits_checked_at = None;
+            s.catches = None;
         });
         if !wait_before_retry(&mut inbox).await {
             return;
@@ -124,6 +125,7 @@ async fn session(
         Request::Hello { client: client_name.to_owned(), protocol_version: PROTOCOL_VERSION },
         Request::GetStatus,
         Request::ListBaits,
+        Request::ListCatches,
     ];
     for request in opening {
         let id = next_id;
@@ -190,6 +192,10 @@ fn handle_message(
                         s.baits_checked_at = checked_at;
                     });
                 }
+                Ok(Response::Catches { catches }) => {
+                    let catches = catches.clone();
+                    cell.update(|s| s.catches = Some(catches));
+                }
                 Err(error) if id == 1 => return Err(error.to_string()),
                 Err(_) => {}
             }
@@ -199,6 +205,9 @@ fn handle_message(
         }
         ServerMessage::Event { event: Event::StatusChanged { status } } => {
             cell.update(|s| s.status = Some(status));
+        }
+        ServerMessage::Event { event: Event::CatchesChanged { catches } } => {
+            cell.update(|s| s.catches = Some(catches));
         }
         ServerMessage::Event { event: Event::BaitsChanged { baits, checked_at } } => {
             cell.update(|s| {

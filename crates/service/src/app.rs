@@ -16,7 +16,12 @@ pub async fn run(shutdown: impl Future<Output = ()>) -> anyhow::Result<()> {
     let modules = modules::all();
     let (events, _) = tokio::sync::broadcast::channel(32);
     let status = StatusHub::new(modules.clone(), events.clone());
-    let context = ModuleContext { status: status.clone(), events, modules: modules.clone().into() };
+    let context = ModuleContext {
+        status: status.clone(),
+        events,
+        modules: modules.clone().into(),
+        bait_index: Default::default(),
+    };
 
     for module in &modules {
         match module.start(context.clone()) {

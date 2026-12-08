@@ -10,7 +10,8 @@ mod connection;
 use std::sync::Arc;
 
 pub use carbon_proto::{
-    BaitCategory, BaitInfo, ModuleHealth, ModuleState, Placement, PlacementState, Protection,
+    BaitCategory, BaitInfo, CatchAction, CatchInfo, CatchState, ModuleHealth, ModuleState, Placement,
+    PlacementState, Protection,
     ProtoError, Request, Response, ServiceStatus,
 };
 use tokio::sync::{mpsc, oneshot};
@@ -28,6 +29,8 @@ pub struct AppState {
     /// When the service last finished checking the baits, in seconds since
     /// the Unix epoch.
     pub baits_checked_at: Option<u64>,
+    /// Programs Carbon caught, newest first. Same rule as `status`.
+    pub catches: Option<Vec<CatchInfo>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

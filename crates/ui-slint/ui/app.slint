@@ -13,6 +13,18 @@ export struct StationGroup {
     marks: [int], // 0 armed, 1 idle, 2 changed, 3 off
 }
 
+export struct CatchRow {
+    id: int,
+    process: string,
+    what: string,
+    path: string,
+    state: string,
+    tone: int,
+    waiting: bool,
+    removed: bool,
+    note: string,
+}
+
 export struct BaitRow {
     id: string,
     section: string,
@@ -355,11 +367,15 @@ component Round inherits VerticalLayout {
     }
 }
 
-// A changed bait. Stays until the user replants it.
+// Something that needs the user. Stays until they act on it.
 component AlertBand inherits Rectangle {
     in property <string> title;
     in property <string> detail;
-    callback replant;
+    in property <string> action: "Replant";
+    // Empty hides the second button.
+    in property <string> second-action;
+    callback act;
+    callback second;
     background: Theme.jet-900;
     border-radius: 8px;
     border-width: 1px;
@@ -392,13 +408,90 @@ component AlertBand inherits Rectangle {
         }
         VerticalLayout {
             alignment: center;
+            spacing: 8px;
             Button {
-                label: "Replant";
+                label: root.action;
                 primary: true;
-                clicked => { root.replant(); }
+                clicked => { root.act(); }
+            }
+            if root.second-action != "": Button {
+                label: root.second-action;
+                clicked => { root.second(); }
             }
         }
     }
+}
+
+component CatchItem inherits Rectangle {
+    in property <CatchRow> item;
+    // true: remove it, false: let it run.
+    callback resolve(bool);
+
+    HorizontalLayout {
+        padding-top: 14px;
+        padding-bottom: 14px;
+        spacing: 14px;
+
+        VerticalLayout {
+            padding-top: 5px;
+            alignment: start;
+            StationMark { mark: root.item.waiting ? 2 : 1; }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 3px;
+            Text {
+                text: root.item.process;
+                color: Theme.jet-50;
+                font-size: 14px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: root.item.what;
+                color: Theme.jet-300;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+            if root.item.path != "": Text {
+                text: root.item.path;
+                color: Theme.jet-400;
+                font-size: 12px;
+                overflow: elide;
+            }
+            if root.item.note != "": Text {
+                text: root.item.note;
+                color: Theme.warn;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Text {
+                text: root.item.state;
+                color: Theme.tone-color(root.item.tone);
+                font-size: 13px;
+                horizontal-alignment: right;
+            }
+        }
+        if root.item.waiting: VerticalLayout {
+            alignment: center;
+            Button {
+                label: "Remove it";
+                primary: true;
+                clicked => { root.resolve(true); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                label: root.item.removed ? "Put it back" : root.item.waiting ? "Let it run" : "Remove";
+                clicked => { root.resolve(!root.item.waiting && !root.item.removed); }
+            }
+        }
+    }
+    Hairline { y: parent.height - 1px; }
 }
 
 component BaitItem inherits VerticalLayout {
@@ -543,6 +636,14 @@ export component AppWindow inherits Window {
     in property <string> alert-bait;
     in property <string> alert-title;
     in property <string> alert-detail;
+    // The newest program waiting for a decision, -1 when none.
+    in property <int> catch-id: -1;
+    in property <string> catch-title;
+    in property <string> catch-detail;
+    in property <int> waiting: 0;
+    // History
+    in property <bool> has-history;
+    in property <[CatchRow]> history;
     // Side rail
     in property <string> service: "Connecting";
     in property <int> service-tone: 0;
@@ -551,12 +652,14 @@ export component AppWindow inherits Window {
     in property <bool> has-baits;
     in property <[BaitRow]> baits;
 
-    // 0 Home, 1 Baits.
+    // 0 Home, 1 Baits, 2 History.
     in-out property <int> page: 0;
 
     callback set-bait-enabled(string, bool);
     callback replant-bait(string);
     callback check-now();
+    // true: remove the program, false: let it run.
+    callback resolve-catch(int, bool);
 
     title: "Carbon";
     preferred-width: 1100px;
@@ -609,6 +712,13 @@ export component AppWindow inherits Window {
                     selected: root.page == 1;
                     clicked => { root.page = 1; }
                 }
+                NavItem {
+                    label: "History";
+                    icon: "M 10 2.75 A 7.25 7.25 0 1 1 9.99 2.75 Z M 10 6 L 10 10 L 13 12";
+                    badge: root.waiting > 0 ? root.waiting : "";
+                    selected: root.page == 2;
+                    clicked => { root.page = 2; }
+                }
 
                 Rectangle { vertical-stretch: 1; }
 
@@ -649,14 +759,28 @@ export component AppWindow inherits Window {
                 padding-top: 40px;
                 spacing: 0px;
 
+                if root.catch-id >= 0: VerticalLayout {
+                    padding-bottom: 16px;
+                    AlertBand {
+                        title: root.catch-title;
+                        detail: root.catch-detail;
+                        action: "Remove it";
+                        second-action: "Let it run";
+                        act => { root.resolve-catch(root.catch-id, true); }
+                        second => { root.resolve-catch(root.catch-id, false); }
+                    }
+                }
+
                 if root.alert-bait != "": VerticalLayout {
-                    padding-bottom: 32px;
+                    padding-bottom: 16px;
                     AlertBand {
                         title: root.alert-title;
                         detail: root.alert-detail;
-                        replant => { root.replant-bait(root.alert-bait); }
+                        act => { root.replant-bait(root.alert-bait); }
                     }
                 }
+
+                if root.catch-id >= 0 || root.alert-bait != "": Rectangle { height: 16px; }
 
                 HorizontalLayout {
                     spacing: 16px;
@@ -757,6 +881,54 @@ export component AppWindow inherits Window {
                     item: bait;
                     set-enabled(on) => { root.set-bait-enabled(bait.id, on); }
                     replant => { root.replant-bait(bait.id); }
+                }
+            }
+        }
+
+        if root.page == 2: Flickable {
+            content-height: past.preferred-height;
+            past := VerticalLayout {
+                width: parent.width;
+                padding: 44px;
+                padding-top: 40px;
+
+                VerticalLayout {
+                    spacing: 8px;
+                    padding-bottom: 24px;
+                    Text {
+                        text: "History";
+                        color: Theme.jet-50;
+                        font-size: 28px;
+                        font-weight: 700;
+                        letter-spacing: -0.4px;
+                    }
+                    Text {
+                        text: "Every program Carbon caught opening a bait. Removed programs are kept in quarantine, so you can put them back.";
+                        color: Theme.jet-300;
+                        font-size: 14px;
+                        wrap: word-wrap;
+                        max-width: 640px;
+                    }
+                }
+                Rectangle { height: 1px; background: Theme.jet-700; }
+
+                if !root.has-history: Text {
+                    text: "Waiting for the Carbon service.";
+                    color: Theme.jet-300;
+                    font-size: 14px;
+                }
+                if root.has-history && root.history.length == 0: VerticalLayout {
+                    padding-top: 24px;
+                    Text {
+                        text: "Nothing caught so far. When a program opens a bait, it shows up here.";
+                        color: Theme.jet-300;
+                        font-size: 14px;
+                        wrap: word-wrap;
+                    }
+                }
+                for c in root.history: CatchItem {
+                    item: c;
+                    resolve(remove) => { root.resolve-catch(c.id, remove); }
                 }
             }
         }

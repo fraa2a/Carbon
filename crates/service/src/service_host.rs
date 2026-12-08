@@ -137,5 +137,7 @@ pub fn uninstall() -> Result<()> {
     service.delete()?;
     println!("Carbon service removed.");
     // After the service stopped, so nothing replants while we remove.
+    let lifted = crate::modules::guard::remove_all_blocks()?;
+    println!("Lifted {lifted} firewall blocks.");
     crate::cli::remove_all()
 }

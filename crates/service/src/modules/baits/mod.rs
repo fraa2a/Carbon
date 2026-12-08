@@ -3,6 +3,7 @@
 pub mod catalog;
 mod engine;
 mod fake;
+pub mod index;
 mod store;
 pub mod system;
 
@@ -123,12 +124,16 @@ impl Shared {
             let users = system::users()?;
             let mut engine = worker.engine.lock().expect("bait lock");
             let engine = engine.as_mut().ok_or_else(|| anyhow::anyhow!("baits are not started"))?;
-            Ok::<_, anyhow::Error>(engine.check(&users, replant.as_deref()))
+            let check = engine.check(&users, replant.as_deref());
+            Ok::<_, anyhow::Error>((check, engine.planted_files()))
         })
         .await;
 
         let (outcome, health) = match result {
-            Ok(Ok(check)) => {
+            Ok(Ok((check, files))) => {
+                if let Some(context) = shared.context.lock().expect("bait lock").as_ref() {
+                    context.bait_index.replace(files);
+                }
                 let health = match &check.save_error {
                     Some(e) => ModuleState::Degraded { reason: format!("Cannot save what was planted: {e}") },
                     None => ModuleState::Running,

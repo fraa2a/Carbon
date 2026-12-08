@@ -1,7 +1,9 @@
 //! Turns [`AppState`] into what the screen says. Plain data, no Slint types,
 //! so the wording can be checked without opening a window.
 
-use carbon_client::{AppState, BaitCategory, BaitInfo, Connection, ModuleState, PlacementState, Protection};
+use carbon_client::{
+    AppState, BaitCategory, BaitInfo, CatchInfo, CatchState, Connection, ModuleState, PlacementState, Protection,
+};
 
 /// How often the service checks the baits on its own. Mirrors the service's
 /// `CHECK_INTERVAL`; only used to draw the round to scale.
@@ -41,6 +43,30 @@ pub struct Screen {
     pub alert: Option<Alert>,
     pub armed: usize,
     pub baits: Option<Vec<BaitLine>>,
+    /// The newest program waiting for the user's decision.
+    pub catch_alert: Option<CatchAlert>,
+    pub waiting: usize,
+    pub history: Option<Vec<CatchLine>>,
+}
+
+pub struct CatchAlert {
+    pub id: u64,
+    pub title: String,
+    pub detail: String,
+}
+
+pub struct CatchLine {
+    pub id: u64,
+    pub process: String,
+    /// `Opened MetaMask wallet · 3 minutes ago`.
+    pub what: String,
+    pub path: String,
+    pub state: String,
+    pub tone: Tone,
+    pub waiting: bool,
+    /// Offer "Put it back" rather than "Remove".
+    pub removed: bool,
+    pub note: String,
 }
 
 /// The bait check drawn as a watchman's round.
@@ -119,6 +145,10 @@ impl Screen {
                 .into(),
         });
         let lines = baits.map(bait_lines);
+        let catches = state.catches.as_deref();
+        let waiting = catches.map_or(0, |c| c.iter().filter(|c| c.state == CatchState::Waiting).count());
+        let catch_alert = catches.and_then(|c| c.iter().find(|c| c.state == CatchState::Waiting)).map(catch_alert);
+        let history = catches.map(|c| c.iter().map(|c| catch_line(c, now)).collect());
         let round = baits.map(|b| round(b, state.baits_checked_at, now));
 
         let (headline, detail, tone, service, service_tone, modules) = match (&state.connection, &state.status) {
@@ -132,6 +162,7 @@ impl Screen {
             ),
             (Connection::Connected, Some(status)) => {
                 let (headline, tone) = match status.protection {
+                    _ if waiting > 0 => ("Program stopped", Tone::Bad),
                     // A rewritten bait may be a thief at work: never call
                     // that "Protected" in green.
                     Protection::Protected if alert.is_some() => ("Needs a look", Tone::Warn),
@@ -167,7 +198,21 @@ impl Screen {
             ),
         };
 
-        Screen { headline, detail, tone, service, service_tone, modules, round, alert, armed, baits: lines }
+        Screen {
+            headline,
+            detail,
+            tone,
+            service,
+            service_tone,
+            modules,
+            round,
+            alert,
+            armed,
+            baits: lines,
+            catch_alert,
+            waiting,
+            history,
+        }
     }
 }
 
@@ -225,13 +270,52 @@ fn round(baits: &[BaitInfo], checked_at: Option<u64>, now: u64) -> Round {
     Round { stations, when, elapsed }
 }
 
+fn catch_alert(c: &CatchInfo) -> CatchAlert {
+    let done = match (c.frozen, c.offline) {
+        (true, true) => "Carbon froze it and cut it off from the internet.",
+        (true, false) => "Carbon froze it.",
+        (false, true) => "Carbon cut it off from the internet.",
+        (false, false) => "Carbon could not stop it in time.",
+    };
+    let mut detail = format!(
+        "It opened the {} bait, a fake file nothing honest ever opens. {done} Remove it, unless you opened that file yourself.",
+        c.bait
+    );
+    if let Some(note) = &c.note {
+        detail.push(' ');
+        detail.push_str(note);
+    }
+    CatchAlert { id: c.id, title: format!("Carbon stopped {}", c.process), detail }
+}
+
+fn catch_line(c: &CatchInfo, now: u64) -> CatchLine {
+    let (state, tone) = match c.state {
+        CatchState::Waiting => ("Waiting for you", Tone::Bad),
+        CatchState::Removed => ("Removed", Tone::Neutral),
+        CatchState::Allowed => ("Allowed to run", Tone::Neutral),
+    };
+    CatchLine {
+        id: c.id,
+        process: c.process.clone(),
+        what: format!("Opened {} \u{00b7} {}", c.bait, ago_text(now.saturating_sub(c.at))),
+        path: c.path.clone(),
+        state: state.to_owned(),
+        tone,
+        waiting: c.state == CatchState::Waiting,
+        removed: c.state == CatchState::Removed,
+        note: c.note.clone().unwrap_or_default(),
+    }
+}
+
 fn ago_text(secs: u64) -> String {
     match secs {
         0..60 => "just now".to_owned(),
         60..120 => "1 minute ago".to_owned(),
         120..3600 => format!("{} minutes ago", secs / 60),
         3600..7200 => "1 hour ago".to_owned(),
-        _ => format!("{} hours ago", secs / 3600),
+        7200..86_400 => format!("{} hours ago", secs / 3600),
+        86_400..172_800 => "yesterday".to_owned(),
+        _ => format!("{} days ago", secs / 86_400),
     }
 }
 

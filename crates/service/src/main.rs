@@ -5,7 +5,7 @@
 //!   carbon-svc console    runs in this terminal until Ctrl+C (development)
 //!   carbon-svc install    registers the service (administrator)
 //!   carbon-svc uninstall  stops and removes the service and its baits (administrator)
-//!   carbon-svc baits plan|check|remove-all
+//!   carbon-svc baits plan|check|watch|remove-all
 //!
 //! Set CARBON_BAIT_ROOT to a folder to plant there as a pretend user, and
 //! CARBON_DATA_DIR to keep a development store apart from the real one.
