@@ -111,6 +111,7 @@ global Theme {
 
 // The icon set: Solar, Linear style (see icons/LICENSE.txt).
 global Icons {
+    out property <image> carbon: @image-url("icons/carbon.png");
     out property <image> home: @image-url("icons/home-2.svg");
     out property <image> baits: @image-url("icons/magnet.svg");
     out property <image> network: @image-url("icons/global.svg");
@@ -534,11 +535,10 @@ component TitleBar inherits Rectangle {
         spacing: 10px;
         VerticalLayout {
             alignment: center;
-            Rectangle {
-                width: 12px;
-                height: 12px;
-                border-radius: 3px;
-                background: Theme.jet-50;
+            Icon {
+                source: Icons.carbon;
+                tint: Theme.jet-50;
+                size: 16px;
             }
         }
         Text {
@@ -1196,6 +1196,7 @@ export component AppWindow inherits Window {
     property <[string]> page-names: ["Home", "Baits", "History", "Network", "Apps", "Settings"];
 
     title: "Carbon";
+    icon: @image-url("../assets/carbon-256.png");
     no-frame: true;
     preferred-width: 1120px;
     preferred-height: 740px;

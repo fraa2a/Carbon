@@ -20,7 +20,7 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 windows-service = "0.8.1"
 windows = "0.101.0"
-slint = { version = "1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "unstable-winit-030"] }
+slint = { version = "1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-skia", "renderer-software", "unstable-winit-030"] }
 slint-build = "1.19.1"
 
 [profile.release]

@@ -41,7 +41,7 @@ trust it or remove it); managing baits; managing network blocks.
 - Built: service, baits (23 kinds, planted per PC), live status over a pipe.
 - Planned: detection and response (freeze, cut internet, quarantine), history,
   trusted programs, NetShield (DNS blocklists, per-app rules), settings.
-- Slint 1.19 with the software renderer: no GPU effects, keep drawing cheap.
+- Slint 1.19 drawn on the GPU with Skia (Direct3D), software renderer as fallback.
 - UI language: English.
 
 ## Brand Commitments

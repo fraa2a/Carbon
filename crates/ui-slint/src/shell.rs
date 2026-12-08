@@ -75,24 +75,19 @@ pub fn show_state(tone: Tone, headline: &str) {
     });
 }
 
-/// Carbon's mark, a filled square, in the colour of its state. Drawn here so
-/// the app ships no image files.
+/// Carbon's crystal, recoloured after its state. The pixels are the 64 px
+/// tray mark as raw RGBA (assets/tray.png, converted at design time).
 fn icon(tone: Tone) -> Icon {
-    const SIZE: u32 = 32;
+    const SIZE: u32 = 64;
+    const MARK: &[u8] = include_bytes!("../assets/tray.rgba");
     let [r, g, b] = match tone {
         Tone::Good => [0x5B, 0xD3, 0x8A],
         Tone::Warn => [0xE8, 0xB0, 0x4B],
         Tone::Bad => [0xF2, 0x68, 0x5F],
         Tone::Neutral => [0xFA, 0xFA, 0xFA],
     };
-    let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let inside = (5..27).contains(&x) && (5..27).contains(&y);
-            rgba.extend_from_slice(&if inside { [r, g, b, 0xFF] } else { [0, 0, 0, 0] });
-        }
-    }
-    Icon::from_rgba(rgba, SIZE, SIZE).expect("a square icon is valid")
+    let rgba = MARK.chunks_exact(4).flat_map(|pixel| [r, g, b, pixel[3]]).collect();
+    Icon::from_rgba(rgba, SIZE, SIZE).expect("the tray mark is 64 by 64")
 }
 
 /// One window per user. Returns `false` when Carbon is already open: that
