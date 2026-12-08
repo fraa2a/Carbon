@@ -71,8 +71,8 @@ export struct ResolverRow {
 }
 
 global Theme {
-    // Jet black neutrals. Colour below is reserved for state.
-    out property <color> jet-1000: #000000;
+    // Jet black neutrals, never pure black. Colour is kept for the accent
+    // (actions, selection) and for state.
     out property <color> jet-950: #0A0A0A;
     out property <color> jet-900: #111111;
     out property <color> jet-850: #161616;
@@ -87,9 +87,19 @@ global Theme {
     out property <color> jet-100: #EDEDED;
     out property <color> jet-50: #FAFAFA;
 
+    // Ice blue: cool and calm next to the state colours, never mistaken
+    // for one of them.
+    out property <color> accent: #8EB6FF;
+    out property <color> accent-hover: #A9C7FF;
+    out property <color> accent-press: #739FEB;
+    out property <color> accent-soft: #8EB6FF1A;
+
     out property <color> good: #5BD38A;
     out property <color> warn: #E8B04B;
     out property <color> bad: #F2685F;
+
+    out property <length> radius: 10px;
+    out property <length> content-width: 880px;
 
     public pure function tone-color(tone: int) -> color {
         if tone == 1 { return root.good; }
@@ -97,6 +107,34 @@ global Theme {
         if tone == 3 { return root.bad; }
         return root.jet-400;
     }
+}
+
+// The icon set: Solar, Linear style (see icons/LICENSE.txt).
+global Icons {
+    out property <image> home: @image-url("icons/home-2.svg");
+    out property <image> baits: @image-url("icons/magnet.svg");
+    out property <image> network: @image-url("icons/global.svg");
+    out property <image> apps: @image-url("icons/widget-2.svg");
+    out property <image> history: @image-url("icons/history.svg");
+    out property <image> settings: @image-url("icons/settings.svg");
+    out property <image> shield-check: @image-url("icons/shield-check.svg");
+    out property <image> shield-warning: @image-url("icons/shield-warning.svg");
+    out property <image> danger: @image-url("icons/danger-triangle.svg");
+    out property <image> check: @image-url("icons/check-circle.svg");
+    out property <image> search: @image-url("icons/magnifer.svg");
+    out property <image> refresh: @image-url("icons/refresh.svg");
+    out property <image> blocked: @image-url("icons/forbidden-circle.svg");
+    out property <image> folder: @image-url("icons/folder-open.svg");
+    out property <image> info: @image-url("icons/info-circle.svg");
+}
+
+component Icon inherits Image {
+    in property <color> tint: Theme.jet-300;
+    in property <length> size: 20px;
+    width: self.size;
+    height: self.size;
+    colorize: self.tint;
+    image-fit: contain;
 }
 
 // Anything clickable. Mouse clicks do not move focus, so the focus ring only
@@ -146,20 +184,21 @@ component Pressable inherits Rectangle {
 component Button inherits Pressable {
     in property <string> label;
     in property <bool> primary;
+    in property <bool> danger;
     accessible-label: self.label;
-    height: 32px;
-    width: label-text.preferred-width + 28px;
-    border-radius: 6px;
+    height: 34px;
+    width: label-text.preferred-width + 30px;
+    border-radius: 8px;
     border-width: self.primary ? 0px : 1px;
-    border-color: Theme.jet-600;
+    border-color: self.danger ? Theme.bad : Theme.jet-600;
     background: self.primary
-        ? (self.pressed ? Theme.jet-300 : self.has-hover ? Theme.jet-50 : Theme.jet-100)
-        : (self.pressed ? Theme.jet-700 : self.has-hover ? Theme.jet-750 : Theme.jet-850);
+        ? (self.pressed ? Theme.accent-press : self.has-hover ? Theme.accent-hover : Theme.accent)
+        : (self.pressed ? Theme.jet-700 : self.has-hover ? Theme.jet-750 : Theme.jet-800);
     animate background { duration: 120ms; easing: ease-out; }
 
     label-text := Text {
         text: root.label;
-        color: root.primary ? Theme.jet-1000 : Theme.jet-100;
+        color: root.primary ? Theme.jet-950 : root.danger ? Theme.bad : Theme.jet-100;
         font-size: 13px;
         font-weight: 600;
     }
@@ -170,10 +209,10 @@ component Toggle inherits Pressable {
     accessible-role: checkbox;
     accessible-checkable: true;
     accessible-checked: self.on;
-    width: 38px;
+    width: 40px;
     height: 22px;
     border-radius: 11px;
-    background: self.on ? Theme.jet-100 : (self.has-hover ? Theme.jet-600 : Theme.jet-700);
+    background: self.on ? (self.has-hover ? Theme.accent-hover : Theme.accent) : (self.has-hover ? Theme.jet-600 : Theme.jet-700);
     animate background { duration: 140ms; easing: ease-out; }
 
     Rectangle {
@@ -182,7 +221,7 @@ component Toggle inherits Pressable {
         y: 3px;
         x: root.on ? root.width - self.width - 3px : 3px;
         border-radius: 8px;
-        background: root.on ? Theme.jet-1000 : Theme.jet-300;
+        background: root.on ? Theme.jet-950 : Theme.jet-300;
         animate x { duration: 140ms; easing: ease-out; }
     }
 }
@@ -211,63 +250,156 @@ component StationMark inherits Rectangle {
 
 component NavItem inherits Pressable {
     in property <string> label;
-    in property <string> icon;
+    in property <image> icon;
     in property <string> badge;
+    in property <bool> alert;
     in property <bool> selected;
     accessible-label: self.label;
-    height: 36px;
-    border-radius: 6px;
-    background: self.selected ? Theme.jet-850 : (self.has-hover ? Theme.jet-900 : transparent);
+    height: 38px;
+    border-radius: 8px;
+    background: self.selected ? Theme.jet-800 : (self.has-hover ? Theme.jet-850 : transparent);
     animate background { duration: 120ms; easing: ease-out; }
 
+    // Marks the page you are on.
+    Rectangle {
+        x: 0px;
+        y: (parent.height - self.height) / 2;
+        width: 3px;
+        height: root.selected ? 18px : 0px;
+        border-radius: 1.5px;
+        background: Theme.accent;
+        animate height { duration: 160ms; easing: ease-out; }
+    }
+
     HorizontalLayout {
-        padding-left: 10px;
+        padding-left: 12px;
         padding-right: 10px;
         spacing: 12px;
-
-        Rectangle {
-            width: 18px;
-            Path {
-                width: 18px;
-                height: 18px;
-                viewbox-width: 20;
-                viewbox-height: 20;
-                commands: root.icon;
-                fill: transparent;
-                stroke: root.selected ? Theme.jet-50 : Theme.jet-300;
-                stroke-width: 1.5px;
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                source: root.icon;
+                tint: root.selected ? Theme.jet-50 : Theme.jet-300;
             }
         }
         Text {
             text: root.label;
-            color: root.selected ? Theme.jet-50 : Theme.jet-300;
+            color: root.selected ? Theme.jet-50 : Theme.jet-200;
             font-size: 14px;
             font-weight: root.selected ? 600 : 400;
             vertical-alignment: center;
             horizontal-stretch: 1;
         }
-        Text {
-            text: root.badge;
-            color: Theme.jet-400;
-            font-size: 13px;
-            vertical-alignment: center;
+        if root.badge != "": VerticalLayout {
+            alignment: center;
+            Rectangle {
+                height: 20px;
+                width: max(20px, count.preferred-width + 12px);
+                border-radius: 10px;
+                background: root.alert ? Theme.bad : Theme.jet-700;
+                count := Text {
+                    text: root.badge;
+                    color: root.alert ? Theme.jet-950 : Theme.jet-200;
+                    font-size: 11px;
+                    font-weight: 700;
+                }
+            }
         }
     }
 }
 
 component Hairline inherits Rectangle {
     height: 1px;
-    background: Theme.jet-800;
+    background: Theme.jet-750;
+}
+
+// A group of rows on a page. Rows inside draw their own dividers.
+component Panel inherits Rectangle {
+    in property <string> title;
+    in property <string> note;
+    background: Theme.jet-900;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.jet-750;
+
+    VerticalLayout {
+        padding-left: 20px;
+        padding-right: 20px;
+        padding-top: root.title != "" ? 18px : 4px;
+        padding-bottom: 4px;
+        if root.title != "": VerticalLayout {
+            spacing: 4px;
+            padding-bottom: 8px;
+            Text {
+                text: root.title;
+                color: Theme.jet-50;
+                font-size: 15px;
+                font-weight: 600;
+            }
+            if root.note != "": Text {
+                text: root.note;
+                color: Theme.jet-300;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+        }
+        @children
+    }
+}
+
+// Every page starts with its icon, its name and one sentence on what it does.
+component PageHeader inherits HorizontalLayout {
+    in property <image> icon;
+    in property <string> title;
+    in property <string> blurb;
+    spacing: 16px;
+    padding-bottom: 24px;
+    VerticalLayout {
+        alignment: start;
+        padding-top: 2px;
+        Rectangle {
+            width: 44px;
+            height: 44px;
+            border-radius: 12px;
+            background: Theme.jet-850;
+            border-width: 1px;
+            border-color: Theme.jet-750;
+            Icon {
+                source: root.icon;
+                tint: Theme.accent;
+                size: 22px;
+            }
+        }
+    }
+    VerticalLayout {
+        horizontal-stretch: 1;
+        spacing: 6px;
+        Text {
+            text: root.title;
+            color: Theme.jet-50;
+            font-family: "Segoe UI Variable Display";
+            font-size: 26px;
+            font-weight: 700;
+        }
+        Text {
+            text: root.blurb;
+            color: Theme.jet-300;
+            font-size: 14px;
+            wrap: word-wrap;
+        }
+    }
+    @children
 }
 
 component ModuleLine inherits Rectangle {
     in property <ModuleRow> item;
-    height: 44px;
+    in property <bool> last;
+    height: 46px;
 
     HorizontalLayout {
         spacing: 12px;
-        Rectangle {
-            width: 8px;
+        VerticalLayout {
+            alignment: center;
             Rectangle {
                 width: 8px;
                 height: 8px;
@@ -291,111 +423,170 @@ component ModuleLine inherits Rectangle {
             overflow: elide;
         }
     }
-    Hairline { y: parent.height - 1px; }
+    if !root.last: Hairline { y: parent.height - 1px; }
 }
 
-// The bait check as a watchman's round: every bait a station on one line,
-// grouped by kind, and the ten-minute interval drawn to scale underneath.
-component Round inherits VerticalLayout {
+// The bait check, said in words: when it last ran, when it runs next, and
+// what each kind of bait looked like.
+component BaitCheck inherits Panel {
     in property <[StationGroup]> stations;
     in property <string> when;
     in property <float> elapsed;
     callback check-now;
-    spacing: 18px;
+    title: "Bait check";
+    note: "Every 10 minutes Carbon makes sure no bait was opened, changed or deleted. Opening one is caught at once; this check finds the quieter changes.";
 
     HorizontalLayout {
-        spacing: 16px;
-        Text {
-            text: "The round";
-            color: Theme.jet-50;
-            font-size: 16px;
-            font-weight: 600;
-            vertical-alignment: center;
+        padding-top: 6px;
+        padding-bottom: 14px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                source: Icons.refresh;
+                tint: Theme.jet-300;
+                size: 18px;
+            }
         }
         Text {
-            text: root.when;
-            color: Theme.jet-300;
+            text: root.when + " \u{00b7} next one in " + max(1, round((1 - root.elapsed) * 10)) + " min";
+            color: Theme.jet-200;
             font-size: 13px;
             vertical-alignment: center;
             horizontal-stretch: 1;
+            wrap: word-wrap;
         }
         Button {
             label: "Check now";
             clicked => { root.check-now(); }
         }
     }
+    Hairline {}
+    HorizontalLayout {
+        padding-top: 14px;
+        padding-bottom: 14px;
+        spacing: 10px;
+        for group in root.stations: Rectangle {
+            horizontal-stretch: 1;
+            border-radius: 8px;
+            background: Theme.jet-850;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 4px;
+                Text {
+                    text: group.label;
+                    color: Theme.jet-100;
+                    font-size: 13px;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+                Text {
+                    text: group.count;
+                    color: Theme.jet-300;
+                    font-size: 12px;
+                    overflow: elide;
+                }
+            }
+        }
+    }
+}
+
+// A window button in the top bar, drawn the Windows way so it reads as one.
+component WindowButton inherits Pressable {
+    in property <string> glyph;
+    in property <bool> close;
+    width: 46px;
+    background: self.pressed ? (root.close ? #C4392F : Theme.jet-700) : self.has-hover ? (root.close ? #D9443A : Theme.jet-800) : transparent;
+    animate background { duration: 90ms; }
+    Path {
+        width: 10px;
+        height: 10px;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        commands: root.glyph;
+        fill: transparent;
+        stroke: root.close && root.has-hover ? Theme.jet-50 : Theme.jet-200;
+        stroke-width: 1px;
+    }
+}
+
+component TitleBar inherits Rectangle {
+    in property <string> page-title;
+    in property <bool> is-maximized;
+    callback start-drag;
+    callback toggle-maximize;
+    callback minimize;
+    callback close;
+    height: 40px;
+    background: Theme.jet-900;
+
+    drag := TouchArea {
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                root.start-drag();
+            }
+        }
+        double-clicked => { root.toggle-maximize(); }
+    }
 
     HorizontalLayout {
-        spacing: 12px;
-        for group in root.stations: VerticalLayout {
-            horizontal-stretch: 1;
-            spacing: 8px;
+        padding-left: 18px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
             Rectangle {
-                height: 16px;
-                Rectangle {
-                    y: 7.5px;
-                    height: 1px;
-                    background: Theme.jet-700;
-                }
-                HorizontalLayout {
-                    alignment: start;
-                    for m in group.marks: Rectangle {
-                        width: 18px;
-                        background: Theme.jet-950;
-                        StationMark { mark: m; }
-                    }
-                }
-            }
-            Text {
-                text: group.label;
-                color: Theme.jet-100;
-                font-size: 13px;
-                font-weight: 600;
-                overflow: elide;
-            }
-            Text {
-                text: group.count;
-                color: Theme.jet-300;
-                font-size: 13px;
-            }
-        }
-    }
-
-    VerticalLayout {
-        spacing: 8px;
-        padding-top: 6px;
-        Rectangle {
-            height: 6px;
-            border-radius: 3px;
-            background: Theme.jet-800;
-            Rectangle {
-                x: 0px;
-                width: parent.width * root.elapsed;
+                width: 12px;
+                height: 12px;
                 border-radius: 3px;
-                background: Theme.jet-300;
-                animate width { duration: 600ms; easing: ease-out; }
-            }
-            // One notch per minute.
-            for minute in 9: Rectangle {
-                x: parent.width * (minute + 1) / 10;
-                width: 1px;
-                background: Theme.jet-950;
+                background: Theme.jet-50;
             }
         }
-        HorizontalLayout {
-            Text {
-                text: "Last check";
-                color: Theme.jet-400;
-                font-size: 12px;
-                horizontal-stretch: 1;
-            }
-            Text {
-                text: "10 minutes";
-                color: Theme.jet-400;
-                font-size: 12px;
-            }
+        Text {
+            text: "Carbon";
+            color: Theme.jet-50;
+            font-size: 13px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+        Text {
+            text: "/  " + root.page-title;
+            color: Theme.jet-400;
+            font-size: 13px;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        WindowButton {
+            accessible-label: "Minimize";
+            glyph: "M 0 5 L 10 5";
+            clicked => { root.minimize(); }
+        }
+        WindowButton {
+            accessible-label: root.is-maximized ? "Restore" : "Maximize";
+            glyph: root.is-maximized ? "M 0 2 L 8 2 L 8 10 L 0 10 Z M 2 2 L 2 0 L 10 0 L 10 8 L 8 8" : "M 0 0 L 10 0 L 10 10 L 0 10 Z";
+            clicked => { root.toggle-maximize(); }
+        }
+        WindowButton {
+            accessible-label: "Close to the tray";
+            close: true;
+            glyph: "M 0 0 L 10 10 M 10 0 L 0 10";
+            clicked => { root.close(); }
         }
     }
+}
+
+// Thin grips along the edges of the frameless window.
+component ResizeEdges inherits Rectangle {
+    // 0 n, 1 s, 2 w, 3 e, 4 nw, 5 ne, 6 sw, 7 se
+    callback resize(int);
+    property <length> grip: 5px;
+    TouchArea { x: root.grip; y: 0; width: root.width - 2 * root.grip; height: root.grip; mouse-cursor: ns-resize; pointer-event(e) => { if e.kind == PointerEventKind.down { root.resize(0); } } }
+    TouchArea { x: root.grip; y: root.height - root.grip; width: root.width - 2 * root.grip; height: root.grip; mouse-cursor: ns-resize; pointer-event(e) => { if e.kind == PointerEventKind.down { root.resize(1); } } }
+    TouchArea { x: 0; y: root.grip; width: root.grip; height: root.height - 2 * root.grip; mouse-cursor: ew-resize; pointer-event(e) => { if e.kind == PointerEventKind.down { root.resize(2); } } }
+    TouchArea { x: root.width - root.grip; y: root.grip; width: root.grip; height: root.height - 2 * root.grip; mouse-cursor: ew-resize; pointer-event(e) => { if e.kind == PointerEventKind.down { root.resize(3); } } }
+    TouchArea { x: 0; y: 0; width: root.grip; height: root.grip; mouse-cursor: nwse-resize; pointer-event(e) => { if e.kind == PointerEventKind.down { root.resize(4); } } }
+    TouchArea { x: root.width - root.grip; y: 0; width: root.grip; height: root.grip; mouse-cursor: nesw-resize; pointer-event(e) => { if e.kind == PointerEventKind.down { root.resize(5); } } }
+    TouchArea { x: 0; y: root.height - root.grip; width: root.grip; height: root.grip; mouse-cursor: nesw-resize; pointer-event(e) => { if e.kind == PointerEventKind.down { root.resize(6); } } }
+    TouchArea { x: root.width - root.grip; y: root.height - root.grip; width: root.grip; height: root.grip; mouse-cursor: nwse-resize; pointer-event(e) => { if e.kind == PointerEventKind.down { root.resize(7); } } }
 }
 
 // Something that needs the user. Stays until they act on it.
@@ -523,26 +714,6 @@ component CatchItem inherits Rectangle {
         }
     }
     Hairline { y: parent.height - 1px; }
-}
-
-component SectionTitle inherits VerticalLayout {
-    in property <string> text;
-    in property <string> note;
-    padding-top: 40px;
-    padding-bottom: 4px;
-    spacing: 4px;
-    Text {
-        text: root.text;
-        color: Theme.jet-50;
-        font-size: 16px;
-        font-weight: 600;
-    }
-    if root.note != "": Text {
-        text: root.note;
-        color: Theme.jet-400;
-        font-size: 13px;
-        wrap: word-wrap;
-    }
 }
 
 component ShieldListItem inherits Rectangle {
@@ -923,6 +1094,28 @@ component BaitItem inherits VerticalLayout {
     }
 }
 
+// One page: scrolls, and keeps its content to a readable width.
+component Page inherits Flickable {
+    in property <image> icon;
+    in property <string> title;
+    in property <string> blurb;
+    content-height: column.preferred-height;
+    column := VerticalLayout {
+        width: min(parent.width, Theme.content-width + 88px);
+        x: (parent.width - self.width) / 2;
+        padding: 44px;
+        padding-top: 36px;
+        spacing: 16px;
+        @children
+    }
+}
+
+component Waiting inherits Text {
+    text: "Waiting for the Carbon service.";
+    color: Theme.jet-300;
+    font-size: 14px;
+}
+
 export component AppWindow inherits Window {
     // Home
     in property <string> headline: "Connecting";
@@ -964,7 +1157,6 @@ export component AppWindow inherits Window {
     in property <[BlockedRow]> shield-recent;
     in property <[string]> shield-allowed;
     in property <[ResolverRow]> shield-resolvers;
-
     // Apps
     in property <bool> has-apps;
     in property <[AppRow]> apps;
@@ -974,6 +1166,8 @@ export component AppWindow inherits Window {
     // Settings
     in property <bool> start-with-windows;
     in property <string> app-version;
+    // Window
+    in property <bool> is-maximized;
 
     // 0 Home, 1 Baits, 2 History, 3 Network, 4 Apps, 5 Settings.
     in-out property <int> page: 0;
@@ -993,129 +1187,120 @@ export component AppWindow inherits Window {
     callback search-apps(string);
     callback set-start-with-windows(bool);
     callback open-logs();
+    callback start-drag();
+    callback toggle-maximize();
+    callback minimize();
+    callback close-window();
+    callback resize(int);
+
+    property <[string]> page-names: ["Home", "Baits", "History", "Network", "Apps", "Settings"];
 
     title: "Carbon";
-    preferred-width: 1100px;
-    preferred-height: 720px;
-    min-width: 760px;
-    min-height: 500px;
+    no-frame: true;
+    preferred-width: 1120px;
+    preferred-height: 740px;
+    min-width: 780px;
+    min-height: 520px;
     background: Theme.jet-950;
     default-font-family: "Segoe UI Variable Text";
 
-    HorizontalLayout {
-        Rectangle {
-            width: 216px;
-            background: Theme.jet-1000;
+    VerticalLayout {
+        TitleBar {
+            page-title: root.page-names[root.page];
+            is-maximized: root.is-maximized;
+            start-drag => { root.start-drag(); }
+            toggle-maximize => { root.toggle-maximize(); }
+            minimize => { root.minimize(); }
+            close => { root.close-window(); }
+        }
 
-            VerticalLayout {
-                padding: 14px;
-                padding-top: 22px;
-                spacing: 4px;
+        HorizontalLayout {
+            Rectangle {
+                width: 224px;
+                background: Theme.jet-900;
 
-                HorizontalLayout {
-                    padding-left: 10px;
-                    padding-bottom: 26px;
-                    spacing: 10px;
+                VerticalLayout {
+                    padding: 12px;
+                    padding-top: 10px;
+                    spacing: 2px;
+
+                    NavItem {
+                        label: "Home";
+                        icon: Icons.home;
+                        selected: root.page == 0;
+                        clicked => { root.page = 0; }
+                    }
+                    NavItem {
+                        label: "Baits";
+                        icon: Icons.baits;
+                        badge: root.armed > 0 ? root.armed : "";
+                        selected: root.page == 1;
+                        clicked => { root.page = 1; }
+                    }
+                    NavItem {
+                        label: "Network";
+                        icon: Icons.network;
+                        selected: root.page == 3;
+                        clicked => { root.page = 3; }
+                    }
+                    NavItem {
+                        label: "Apps";
+                        icon: Icons.apps;
+                        badge: root.apps-blocked > 0 ? root.apps-blocked : "";
+                        selected: root.page == 4;
+                        clicked => { root.page = 4; }
+                    }
+                    NavItem {
+                        label: "History";
+                        icon: Icons.history;
+                        badge: root.waiting > 0 ? root.waiting : "";
+                        alert: root.waiting > 0;
+                        selected: root.page == 2;
+                        clicked => { root.page = 2; }
+                    }
+
+                    Rectangle { vertical-stretch: 1; }
+
+                    NavItem {
+                        label: "Settings";
+                        icon: Icons.settings;
+                        selected: root.page == 5;
+                        clicked => { root.page = 5; }
+                    }
                     Rectangle {
-                        width: 12px;
-                        Rectangle {
-                            width: 12px;
-                            height: 12px;
-                            background: Theme.jet-50;
+                        height: 40px;
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            spacing: 10px;
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 7px;
+                                    height: 7px;
+                                    border-radius: 3.5px;
+                                    background: Theme.tone-color(root.service-tone);
+                                }
+                            }
+                            Text {
+                                text: root.service;
+                                color: Theme.jet-300;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
                         }
-                    }
-                    Text {
-                        text: "Carbon";
-                        color: Theme.jet-50;
-                        font-size: 17px;
-                        font-weight: 700;
-                    }
-                }
-
-                NavItem {
-                    label: "Home";
-                    icon: "M 3 9 L 10 3.5 L 17 9 L 17 16.5 L 3 16.5 Z";
-                    selected: root.page == 0;
-                    clicked => { root.page = 0; }
-                }
-                NavItem {
-                    label: "Baits";
-                    icon: "M 3.5 3.5 L 8.5 3.5 L 8.5 8.5 L 3.5 8.5 Z M 11.5 3.5 L 16.5 3.5 L 16.5 8.5 L 11.5 8.5 Z M 3.5 11.5 L 8.5 11.5 L 8.5 16.5 L 3.5 16.5 Z M 11.5 11.5 L 16.5 11.5 L 16.5 16.5 L 11.5 16.5 Z";
-                    badge: root.armed > 0 ? root.armed : "";
-                    selected: root.page == 1;
-                    clicked => { root.page = 1; }
-                }
-                NavItem {
-                    label: "Network";
-                    icon: "M 10 2.75 A 7.25 7.25 0 1 1 9.99 2.75 Z M 2.75 10 L 17.25 10 M 10 2.75 C 7.25 5.5 7.25 14.5 10 17.25 C 12.75 14.5 12.75 5.5 10 2.75 Z";
-                    selected: root.page == 3;
-                    clicked => { root.page = 3; }
-                }
-                NavItem {
-                    label: "Apps";
-                    icon: "M 3 4 L 17 4 L 17 13 L 3 13 Z M 7 16.5 L 13 16.5 M 10 13 L 10 16.5";
-                    badge: root.apps-blocked > 0 ? root.apps-blocked : "";
-                    selected: root.page == 4;
-                    clicked => { root.page = 4; }
-                }
-                NavItem {
-                    label: "History";
-                    icon: "M 10 2.75 A 7.25 7.25 0 1 1 9.99 2.75 Z M 10 6 L 10 10 L 13 12";
-                    badge: root.waiting > 0 ? root.waiting : "";
-                    selected: root.page == 2;
-                    clicked => { root.page = 2; }
-                }
-
-                Rectangle { vertical-stretch: 1; }
-
-                NavItem {
-                    label: "Settings";
-                    icon: "M 10 7 A 3 3 0 1 1 9.99 7 Z M 10 2.5 L 10 4.5 M 10 15.5 L 10 17.5 M 2.5 10 L 4.5 10 M 15.5 10 L 17.5 10 M 4.7 4.7 L 6.1 6.1 M 13.9 13.9 L 15.3 15.3 M 4.7 15.3 L 6.1 13.9 M 13.9 6.1 L 15.3 4.7";
-                    selected: root.page == 5;
-                    clicked => { root.page = 5; }
-                }
-                Rectangle { height: 10px; }
-
-                HorizontalLayout {
-                    padding-left: 10px;
-                    padding-bottom: 4px;
-                    spacing: 8px;
-                    Rectangle {
-                        width: 6px;
-                        Rectangle {
-                            width: 6px;
-                            height: 6px;
-                            border-radius: 3px;
-                            background: Theme.tone-color(root.service-tone);
-                        }
-                    }
-                    Text {
-                        text: root.service;
-                        color: Theme.jet-400;
-                        font-size: 12px;
-                        vertical-alignment: center;
                     }
                 }
             }
 
             Rectangle {
-                x: parent.width - 1px;
-                width: 1px;
-                background: Theme.jet-800;
-            }
-        }
+                background: Theme.jet-950;
+                border-top-left-radius: 12px;
+                border-width: 1px;
+                border-color: Theme.jet-800;
+                clip: true;
 
-        if root.page == 0: Flickable {
-            content-height: home.preferred-height;
-            home := VerticalLayout {
-                width: parent.width;
-                padding: 44px;
-                padding-top: 40px;
-                spacing: 0px;
-
-                if root.catch-id >= 0: VerticalLayout {
-                    padding-bottom: 16px;
-                    AlertBand {
+                if root.page == 0: Page {
+                    if root.catch-id >= 0: AlertBand {
                         title: root.catch-title;
                         detail: root.catch-detail;
                         action: "Remove it";
@@ -1123,465 +1308,370 @@ export component AppWindow inherits Window {
                         act => { root.resolve-catch(root.catch-id, true); }
                         second => { root.resolve-catch(root.catch-id, false); }
                     }
-                }
-
-                if root.alert-bait != "": VerticalLayout {
-                    padding-bottom: 16px;
-                    AlertBand {
+                    if root.alert-bait != "": AlertBand {
                         title: root.alert-title;
                         detail: root.alert-detail;
                         act => { root.replant-bait(root.alert-bait); }
                     }
-                }
 
-                if root.catch-id >= 0 || root.alert-bait != "": Rectangle { height: 16px; }
-
-                HorizontalLayout {
-                    spacing: 16px;
-                    padding-bottom: 10px;
-                    alignment: start;
+                    // Where things stand, at a glance.
                     Rectangle {
-                        width: 14px;
-                        Rectangle {
-                            width: 14px;
-                            height: 14px;
-                            background: Theme.tone-color(root.tone);
+                        background: Theme.jet-900;
+                        border-radius: Theme.radius;
+                        border-width: 1px;
+                        border-color: root.tone == 3 ? Theme.bad : Theme.jet-750;
+                        HorizontalLayout {
+                            padding: 24px;
+                            spacing: 20px;
+                            VerticalLayout {
+                                alignment: start;
+                                Rectangle {
+                                    width: 56px;
+                                    height: 56px;
+                                    border-radius: 14px;
+                                    background: Theme.jet-850;
+                                    border-width: 1px;
+                                    border-color: Theme.jet-750;
+                                    Icon {
+                                        source: root.tone == 1 ? Icons.shield-check : Icons.shield-warning;
+                                        tint: Theme.tone-color(root.tone);
+                                        size: 28px;
+                                    }
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 6px;
+                                Text {
+                                    text: root.headline;
+                                    color: Theme.jet-50;
+                                    font-family: "Segoe UI Variable Display";
+                                    font-size: 30px;
+                                    font-weight: 700;
+                                    wrap: word-wrap;
+                                }
+                                Text {
+                                    text: root.detail;
+                                    color: Theme.jet-300;
+                                    font-size: 14px;
+                                    wrap: word-wrap;
+                                }
+                            }
                         }
                     }
-                    Text {
-                        text: root.headline;
-                        color: Theme.jet-50;
-                        font-size: 40px;
-                        font-weight: 700;
-                        letter-spacing: -0.8px;
-                    }
-                }
-                Text {
-                    text: root.detail;
-                    color: Theme.jet-300;
-                    font-size: 15px;
-                    wrap: word-wrap;
-                    max-width: 640px;
-                }
 
-                if root.has-round: VerticalLayout {
-                    padding-top: 48px;
-                    Round {
+                    if root.has-round: BaitCheck {
                         stations: root.stations;
                         when: root.round-when;
                         elapsed: root.round-elapsed;
                         check-now => { root.check-now(); }
                     }
-                }
 
-                if root.modules.length > 0: VerticalLayout {
-                    padding-top: 48px;
-                    spacing: 4px;
-                    Text {
-                        text: "What is running";
-                        color: Theme.jet-50;
-                        font-size: 16px;
-                        font-weight: 600;
-                    }
-                    for module in root.modules: ModuleLine { item: module; }
-                }
-            }
-        }
-
-        if root.page == 1: Flickable {
-            content-height: list.preferred-height;
-            list := VerticalLayout {
-                width: parent.width;
-                padding: 44px;
-                padding-top: 40px;
-
-                HorizontalLayout {
-                    spacing: 24px;
-                    VerticalLayout {
-                        spacing: 8px;
-                        horizontal-stretch: 1;
-                        Text {
-                            text: "Baits";
-                            color: Theme.jet-50;
-                            font-size: 28px;
-                            font-weight: 700;
-                            letter-spacing: -0.4px;
-                        }
-                        Text {
-                            text: "Fake files that look like passwords, wallets and logins. Nothing on your PC uses them, so a program that opens one is up to no good. A bait for an app is only planted when that app is not installed.";
-                            color: Theme.jet-300;
-                            font-size: 14px;
-                            wrap: word-wrap;
-                            max-width: 640px;
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: start;
-                        padding-top: 4px;
-                        Button {
-                            label: "Check now";
-                            clicked => { root.check-now(); }
+                    if root.modules.length > 0: Panel {
+                        title: "What is running";
+                        for module[i] in root.modules: ModuleLine {
+                            item: module;
+                            last: i == root.modules.length - 1;
                         }
                     }
                 }
 
-                if !root.has-baits: Text {
-                    text: "Waiting for the Carbon service.";
-                    color: Theme.jet-300;
-                    font-size: 14px;
-                }
-
-                for bait in root.baits: BaitItem {
-                    item: bait;
-                    set-enabled(on) => { root.set-bait-enabled(bait.id, on); }
-                    replant => { root.replant-bait(bait.id); }
-                }
-            }
-        }
-
-        if root.page == 2: Flickable {
-            content-height: past.preferred-height;
-            past := VerticalLayout {
-                width: parent.width;
-                padding: 44px;
-                padding-top: 40px;
-
-                VerticalLayout {
-                    spacing: 8px;
-                    padding-bottom: 24px;
-                    Text {
-                        text: "History";
-                        color: Theme.jet-50;
-                        font-size: 28px;
-                        font-weight: 700;
-                        letter-spacing: -0.4px;
-                    }
-                    Text {
-                        text: "Every program Carbon caught opening a bait. Removed programs are kept in quarantine, so you can put them back.";
-                        color: Theme.jet-300;
-                        font-size: 14px;
-                        wrap: word-wrap;
-                        max-width: 640px;
-                    }
-                }
-                Rectangle { height: 1px; background: Theme.jet-700; }
-
-                if !root.has-history: Text {
-                    text: "Waiting for the Carbon service.";
-                    color: Theme.jet-300;
-                    font-size: 14px;
-                }
-                if root.has-history && root.history.length == 0: VerticalLayout {
-                    padding-top: 24px;
-                    Text {
-                        text: "Nothing caught so far. When a program opens a bait, it shows up here.";
-                        color: Theme.jet-300;
-                        font-size: 14px;
-                        wrap: word-wrap;
-                    }
-                }
-                for c in root.history: CatchItem {
-                    item: c;
-                    resolve(remove) => { root.resolve-catch(c.id, remove); }
-                }
-            }
-        }
-
-        if root.page == 3: Flickable {
-            content-height: net.preferred-height;
-            net := VerticalLayout {
-                width: parent.width;
-                padding: 44px;
-                padding-top: 40px;
-
-                HorizontalLayout {
-                    spacing: 24px;
-                    VerticalLayout {
-                        spacing: 8px;
-                        horizontal-stretch: 1;
-                        Text {
-                            text: "Site blocker";
-                            color: Theme.jet-50;
-                            font-size: 28px;
-                            font-weight: 700;
-                            letter-spacing: -0.4px;
-                        }
-                        Text {
-                            text: "Carbon looks up every site your PC visits. The ones on the lists you turn on never load, in any app. Everything else is looked up the way you choose below.";
-                            color: Theme.jet-300;
-                            font-size: 14px;
-                            wrap: word-wrap;
-                            max-width: 640px;
+                if root.page == 1: Page {
+                    PageHeader {
+                        icon: Icons.baits;
+                        title: "Baits";
+                        blurb: "Fake files that look like passwords, wallets and logins. Nothing on your PC uses them, so a program that opens one is up to no good. A bait for an app is only planted when that app is not installed.";
+                        VerticalLayout {
+                            alignment: start;
+                            Button {
+                                label: "Check now";
+                                clicked => { root.check-now(); }
+                            }
                         }
                     }
-                    if root.has-shield: VerticalLayout {
-                        alignment: start;
-                        padding-top: 8px;
-                        Toggle {
-                            on: root.shield-on;
-                            accessible-label: "Site blocker";
-                            clicked => { root.set-shield(!root.shield-on); }
+                    if !root.has-baits: Waiting {}
+                    if root.has-baits: Panel {
+                        for bait in root.baits: BaitItem {
+                            item: bait;
+                            set-enabled(on) => { root.set-bait-enabled(bait.id, on); }
+                            replant => { root.replant-bait(bait.id); }
                         }
                     }
                 }
 
-                if !root.has-shield: VerticalLayout {
-                    padding-top: 24px;
-                    Text {
-                        text: "Waiting for the Carbon service.";
-                        color: Theme.jet-300;
-                        font-size: 14px;
+                if root.page == 2: Page {
+                    PageHeader {
+                        icon: Icons.history;
+                        title: "History";
+                        blurb: "Every program Carbon caught opening a bait. Removed programs are kept in quarantine, so you can put them back.";
+                    }
+                    if !root.has-history: Waiting {}
+                    if root.has-history && root.history.length == 0: Panel {
+                        VerticalLayout {
+                            padding-top: 14px;
+                            padding-bottom: 14px;
+                            Text {
+                                text: "Nothing caught so far. When a program opens a bait, it shows up here.";
+                                color: Theme.jet-300;
+                                font-size: 14px;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                    if root.has-history && root.history.length > 0: Panel {
+                        for c in root.history: CatchItem {
+                            item: c;
+                            resolve(remove) => { root.resolve-catch(c.id, remove); }
+                        }
                     }
                 }
 
-                if root.has-shield: HorizontalLayout {
-                    padding-top: 20px;
-                    spacing: 10px;
-                    VerticalLayout {
-                        padding-top: 5px;
-                        alignment: start;
+                if root.page == 3: Page {
+                    PageHeader {
+                        icon: Icons.network;
+                        title: "Site blocker";
+                        blurb: "Carbon looks up every site your PC visits. The ones on the lists you turn on never load, in any app. Everything else is looked up the way you choose below.";
+                        if root.has-shield: VerticalLayout {
+                            alignment: start;
+                            padding-top: 10px;
+                            Toggle {
+                                on: root.shield-on;
+                                accessible-label: "Site blocker";
+                                clicked => { root.set-shield(!root.shield-on); }
+                            }
+                        }
+                    }
+                    if !root.has-shield: Waiting {}
+                    if root.has-shield: Panel {
+                        HorizontalLayout {
+                            padding-top: 14px;
+                            padding-bottom: 6px;
+                            spacing: 10px;
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 8px;
+                                    height: 8px;
+                                    border-radius: 4px;
+                                    background: Theme.tone-color(root.shield-tone);
+                                }
+                            }
+                            Text {
+                                text: root.shield-state;
+                                color: root.shield-tone == 3 ? Theme.bad : root.shield-tone == 2 ? Theme.warn : Theme.jet-200;
+                                font-size: 14px;
+                                wrap: word-wrap;
+                                horizontal-stretch: 1;
+                            }
+                        }
+                        VerticalLayout {
+                            padding-top: 12px;
+                            padding-bottom: 18px;
+                            Sieve {
+                                blocked: root.shield-blocked;
+                                lookups: root.shield-lookups;
+                                share: root.shield-share;
+                            }
+                        }
+                    }
+                    if root.has-shield: Panel {
+                        title: "Lists";
+                        note: "Updated every day from HaGeZi's public blocklists.";
+                        for list in root.shield-lists: ShieldListItem {
+                            item: list;
+                            set-enabled(on) => { root.set-shield-list(list.id, on); }
+                        }
+                    }
+                    if root.has-shield: Panel {
+                        title: "Blocked recently";
+                        note: "If a page you need stopped working, unblock the site it needs.";
+                        if root.shield-recent.length == 0: VerticalLayout {
+                            padding-bottom: 14px;
+                            Text {
+                                text: "Nothing blocked yet today.";
+                                color: Theme.jet-400;
+                                font-size: 13px;
+                            }
+                        }
+                        for site in root.shield-recent: SiteItem {
+                            domain: site.domain;
+                            detail: site.detail;
+                            action: "Unblock";
+                            act => { root.allow-site(site.domain, true); }
+                        }
+                    }
+                    if root.shield-allowed.length > 0: Panel {
+                        title: "Sites you unblocked";
+                        note: "These load even when a list holds them, along with everything under them.";
+                        for site in root.shield-allowed: SiteItem {
+                            domain: site;
+                            action: "Block again";
+                            act => { root.allow-site(site, false); }
+                        }
+                    }
+                    if root.has-shield: Panel {
+                        title: "Looking up the rest";
+                        note: "Where Carbon asks for the address of every site it lets through.";
+                        for resolver in root.shield-resolvers: ResolverItem {
+                            item: resolver;
+                            clicked => { root.set-resolver(resolver.id); }
+                        }
+                    }
+                }
+
+                if root.page == 4: Page {
+                    PageHeader {
+                        icon: Icons.apps;
+                        title: "Apps";
+                        blurb: "Programs that used the internet since Carbon started, busiest first. Cut one off and it cannot connect anywhere until you let it back, even after a restart.";
+                    }
+                    if !root.has-apps: Waiting {}
+                    if root.has-apps: HorizontalLayout {
+                        spacing: 16px;
                         Rectangle {
-                            width: 8px;
-                            height: 8px;
-                            background: Theme.tone-color(root.shield-tone);
+                            horizontal-stretch: 1;
+                            max-width: 380px;
+                            height: 38px;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: search.has-focus ? Theme.accent : Theme.jet-700;
+                            background: Theme.jet-900;
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                spacing: 10px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Icon {
+                                        source: Icons.search;
+                                        tint: Theme.jet-400;
+                                        size: 16px;
+                                    }
+                                }
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    search := TextInput {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        vertical-alignment: center;
+                                        text <=> root.apps-search;
+                                        color: Theme.jet-100;
+                                        font-size: 13px;
+                                        accessible-label: "Find an app";
+                                        edited => { root.search-apps(self.text); }
+                                    }
+                                    if root.apps-search == "": Text {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        vertical-alignment: center;
+                                        text: "Find an app";
+                                        color: Theme.jet-500;
+                                        font-size: 13px;
+                                    }
+                                }
+                            }
                         }
-                    }
-                    Text {
-                        text: root.shield-state;
-                        color: root.shield-tone == 3 ? Theme.bad : root.shield-tone == 2 ? Theme.warn : Theme.jet-200;
-                        font-size: 14px;
-                        wrap: word-wrap;
-                        horizontal-stretch: 1;
-                    }
-                }
-
-                if root.has-shield: VerticalLayout {
-                    padding-top: 36px;
-                    Sieve {
-                        blocked: root.shield-blocked;
-                        lookups: root.shield-lookups;
-                        share: root.shield-share;
-                    }
-                }
-
-                if root.has-shield: SectionTitle {
-                    text: "Lists";
-                    note: "Updated every day from HaGeZi's public blocklists.";
-                }
-                for list in root.shield-lists: ShieldListItem {
-                    item: list;
-                    set-enabled(on) => { root.set-shield-list(list.id, on); }
-                }
-
-                if root.has-shield: SectionTitle {
-                    text: "Blocked recently";
-                    note: "If a page you need stopped working, unblock the site it needs.";
-                }
-                if root.has-shield && root.shield-recent.length == 0: Text {
-                    text: "Nothing blocked yet today.";
-                    color: Theme.jet-300;
-                    font-size: 14px;
-                }
-                for site in root.shield-recent: SiteItem {
-                    domain: site.domain;
-                    detail: site.detail;
-                    action: "Unblock";
-                    act => { root.allow-site(site.domain, true); }
-                }
-
-                if root.shield-allowed.length > 0: SectionTitle {
-                    text: "Sites you unblocked";
-                    note: "These load even when a list holds them, along with everything under them.";
-                }
-                for site in root.shield-allowed: SiteItem {
-                    domain: site;
-                    action: "Block again";
-                    act => { root.allow-site(site, false); }
-                }
-
-                if root.has-shield: SectionTitle {
-                    text: "Looking up the rest";
-                    note: "Where Carbon asks for the address of every site it lets through.";
-                }
-                for resolver in root.shield-resolvers: ResolverItem {
-                    item: resolver;
-                    clicked => { root.set-resolver(resolver.id); }
-                }
-            }
-        }
-
-        if root.page == 4: Flickable {
-            content-height: apps-page.preferred-height;
-            apps-page := VerticalLayout {
-                width: parent.width;
-                padding: 44px;
-                padding-top: 40px;
-
-                VerticalLayout {
-                    spacing: 8px;
-                    padding-bottom: 20px;
-                    Text {
-                        text: "Apps";
-                        color: Theme.jet-50;
-                        font-size: 28px;
-                        font-weight: 700;
-                        letter-spacing: -0.4px;
-                    }
-                    Text {
-                        text: "Programs that used the internet since Carbon started, busiest first. Cut one off and it cannot connect anywhere until you let it back, even after a restart.";
-                        color: Theme.jet-300;
-                        font-size: 14px;
-                        wrap: word-wrap;
-                        max-width: 640px;
-                    }
-                }
-
-                if !root.has-apps: Text {
-                    text: "Waiting for the Carbon service.";
-                    color: Theme.jet-300;
-                    font-size: 14px;
-                }
-
-                if root.has-apps: HorizontalLayout {
-                    spacing: 16px;
-                    padding-bottom: 12px;
-                    search-box := Rectangle {
-                        horizontal-stretch: 1;
-                        max-width: 360px;
-                        height: 34px;
-                        border-radius: 6px;
-                        border-width: 1px;
-                        border-color: search.has-focus ? Theme.jet-400 : Theme.jet-600;
-                        background: Theme.jet-900;
-                        search := TextInput {
-                            x: 12px;
-                            width: parent.width - 24px;
-                            height: parent.height;
+                        Text {
                             vertical-alignment: center;
-                            text <=> root.apps-search;
-                            color: Theme.jet-100;
-                            font-size: 13px;
-                            accessible-label: "Find an app";
-                            edited => { root.search-apps(self.text); }
-                        }
-                        if root.apps-search == "": Text {
-                            x: 12px;
-                            height: parent.height;
-                            vertical-alignment: center;
-                            text: "Find an app";
-                            color: Theme.jet-500;
+                            text: root.apps-online + " online now" + (root.apps-blocked > 0 ? " \u{00b7} " + root.apps-blocked + " cut off" : "");
+                            color: Theme.jet-300;
                             font-size: 13px;
                         }
                     }
-                    Text {
-                        vertical-alignment: center;
-                        text: root.apps-online + " online now" + (root.apps-blocked > 0 ? " \u{00b7} " + root.apps-blocked + " cut off" : "");
-                        color: Theme.jet-400;
-                        font-size: 13px;
+                    if root.has-apps: Panel {
+                        if root.apps.length == 0: VerticalLayout {
+                            padding-top: 14px;
+                            padding-bottom: 14px;
+                            Text {
+                                text: root.apps-search == "" ? "No app has used the internet yet. They show up here as soon as they connect." : "No app matches that name.";
+                                color: Theme.jet-300;
+                                font-size: 14px;
+                                wrap: word-wrap;
+                            }
+                        }
+                        for app in root.apps: AppItem {
+                            item: app;
+                            act => { root.set-app-blocked(app.path, !app.blocked); }
+                        }
                     }
                 }
-                if root.has-apps: Hairline {}
 
-                if root.has-apps && root.apps.length == 0: VerticalLayout {
-                    padding-top: 20px;
-                    Text {
-                        text: root.apps-search == "" ? "No app has used the internet yet. They show up here as soon as they connect." : "No app matches that name.";
-                        color: Theme.jet-300;
-                        font-size: 14px;
-                        wrap: word-wrap;
+                if root.page == 5: Page {
+                    PageHeader {
+                        icon: Icons.settings;
+                        title: "Settings";
+                        blurb: "Protection runs as a Windows service, with or without this window. Closing the window keeps Carbon in the tray, next to the clock.";
                     }
-                }
-                for app in root.apps: AppItem {
-                    item: app;
-                    act => { root.set-app-blocked(app.path, !app.blocked); }
+                    Panel {
+                        title: "This window";
+                        HorizontalLayout {
+                            padding-top: 6px;
+                            padding-bottom: 16px;
+                            spacing: 14px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 2px;
+                                Text {
+                                    text: "Open in the tray when Windows starts";
+                                    color: Theme.jet-100;
+                                    font-size: 14px;
+                                }
+                                Text {
+                                    text: "So a catch shows up on screen the moment it happens.";
+                                    color: Theme.jet-300;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Toggle {
+                                    on: root.start-with-windows;
+                                    accessible-label: "Open in the tray when Windows starts";
+                                    clicked => { root.set-start-with-windows(!root.start-with-windows); }
+                                }
+                            }
+                        }
+                    }
+                    Panel {
+                        title: "About Carbon";
+                        HorizontalLayout {
+                            padding-top: 6px;
+                            padding-bottom: 16px;
+                            spacing: 14px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 2px;
+                                Text {
+                                    text: "App " + root.app-version + " \u{00b7} " + root.service;
+                                    color: Theme.jet-100;
+                                    font-size: 14px;
+                                }
+                                Text {
+                                    text: "Free and open source under the GPL 3.0. Icons: Solar by 480 Design, CC BY 4.0.";
+                                    color: Theme.jet-300;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Button {
+                                    label: "Open the logs";
+                                    clicked => { root.open-logs(); }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
+    }
 
-        if root.page == 5: Flickable {
-            content-height: settings-page.preferred-height;
-            settings-page := VerticalLayout {
-                width: parent.width;
-                padding: 44px;
-                padding-top: 40px;
-
-                Text {
-                    text: "Settings";
-                    color: Theme.jet-50;
-                    font-size: 28px;
-                    font-weight: 700;
-                    letter-spacing: -0.4px;
-                }
-
-                SectionTitle {
-                    text: "This window";
-                    note: "Protection runs as a Windows service, with or without this window. Closing the window keeps Carbon in the tray, next to the clock.";
-                }
-                HorizontalLayout {
-                    padding-top: 12px;
-                    padding-bottom: 12px;
-                    spacing: 14px;
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        alignment: center;
-                        spacing: 2px;
-                        Text {
-                            text: "Open in the tray when Windows starts";
-                            color: Theme.jet-100;
-                            font-size: 14px;
-                        }
-                        Text {
-                            text: "So a catch shows up on screen the moment it happens.";
-                            color: Theme.jet-400;
-                            font-size: 12px;
-                            wrap: word-wrap;
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        Toggle {
-                            on: root.start-with-windows;
-                            accessible-label: "Open in the tray when Windows starts";
-                            clicked => { root.set-start-with-windows(!root.start-with-windows); }
-                        }
-                    }
-                }
-                Hairline {}
-
-                SectionTitle {
-                    text: "About Carbon";
-                    note: "Free and open source under the GPL 3.0.";
-                }
-                HorizontalLayout {
-                    padding-top: 12px;
-                    padding-bottom: 12px;
-                    spacing: 14px;
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        alignment: center;
-                        spacing: 2px;
-                        Text {
-                            text: "App " + root.app-version + " \u{00b7} " + root.service;
-                            color: Theme.jet-100;
-                            font-size: 14px;
-                        }
-                        Text {
-                            text: "The logs say what the service did, if you need to report a problem.";
-                            color: Theme.jet-400;
-                            font-size: 12px;
-                            wrap: word-wrap;
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        Button {
-                            label: "Open the logs";
-                            clicked => { root.open-logs(); }
-                        }
-                    }
-                }
-                Hairline {}
-            }
-        }
+    if !root.is-maximized: ResizeEdges {
+        resize(direction) => { root.resize(direction); }
     }
 }

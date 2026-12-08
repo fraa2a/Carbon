@@ -152,3 +152,34 @@ pub fn open_logs() {
         eprintln!("cannot open the logs: {e}");
     }
 }
+
+/// The frame Windows draws around Carbon's own top bar: rounded corners, a
+/// thin jet border and the usual shadow, so the window still reads as a
+/// window. Older Windows ignores the parts it does not know.
+pub fn style_frame(window: &slint::Window) {
+    use slint::winit_030::WinitWindowAccessor;
+    use slint::winit_030::winit::platform::windows::WindowExtWindows;
+    use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{
+        DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+        DwmSetWindowAttribute,
+    };
+
+    window.with_winit_window(|w| {
+        w.set_undecorated_shadow(true);
+        let Ok(handle) = w.window_handle() else { return };
+        let RawWindowHandle::Win32(win32) = handle.as_raw() else { return };
+        let hwnd = HWND(win32.hwnd.get() as *mut core::ffi::c_void);
+        let corners = DWMWCP_ROUND;
+        // COLORREF is 0x00BBGGRR: jet-700, #2A2A2A.
+        let border: u32 = 0x002A_2A2A;
+        let dark: i32 = 1;
+        // SAFETY: each value lives across its call and its size is passed.
+        unsafe {
+            let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corners as *const _ as _, size_of_val(&corners) as u32);
+            let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border as *const _ as _, size_of_val(&border) as u32);
+            let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, size_of_val(&dark) as u32);
+        }
+    });
+}

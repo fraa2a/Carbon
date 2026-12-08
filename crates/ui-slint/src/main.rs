@@ -12,7 +12,7 @@ mod view;
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -27,6 +27,9 @@ const CLOCK_TICK: Duration = Duration::from_secs(15);
 
 /// The newest catch already shown, so the window comes up once per catch.
 static LAST_CATCH: AtomicI64 = AtomicI64::new(-1);
+
+/// The tray icon is up, so closing the window only hides it.
+static TRAY_READY: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     /// What the user typed in the apps page's search box, lowercased.
@@ -125,6 +128,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     window.on_open_logs(shell::open_logs);
+    wire_window_controls(&window);
 
     let weak = window.as_weak();
     let tray = shell::start_tray(move |action| {
@@ -142,24 +146,82 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     match tray {
         Ok(()) => {
+            TRAY_READY.store(true, Ordering::Relaxed);
             // Closing the window keeps the app in the tray.
             window.window().on_close_requested(|| slint::CloseRequestResponse::HideWindow);
             if !start_in_tray {
                 window.show()?;
+                shell::style_frame(window.window());
             }
             slint::run_event_loop_until_quit()?;
         }
         Err(e) => {
             eprintln!("no tray icon, closing the window will close the app: {e}");
-            window.run()?;
+            window.show()?;
+            shell::style_frame(window.window());
+            slint::run_event_loop()?;
         }
     }
     Ok(())
 }
 
+/// The window has no Windows frame: its own top bar moves, sizes and closes it.
+fn wire_window_controls(window: &AppWindow) {
+    use slint::winit_030::WinitWindowAccessor;
+    use slint::winit_030::winit::window::ResizeDirection;
+
+    let weak = window.as_weak();
+    window.on_start_drag(move || {
+        if let Some(window) = weak.upgrade() {
+            window.window().with_winit_window(|w| w.drag_window().ok());
+        }
+    });
+    let weak = window.as_weak();
+    window.on_resize(move |edge| {
+        let direction = match edge {
+            0 => ResizeDirection::North,
+            1 => ResizeDirection::South,
+            2 => ResizeDirection::West,
+            3 => ResizeDirection::East,
+            4 => ResizeDirection::NorthWest,
+            5 => ResizeDirection::NorthEast,
+            6 => ResizeDirection::SouthWest,
+            _ => ResizeDirection::SouthEast,
+        };
+        if let Some(window) = weak.upgrade() {
+            window.window().with_winit_window(|w| w.drag_resize_window(direction).ok());
+        }
+    });
+    let weak = window.as_weak();
+    window.on_minimize(move || {
+        if let Some(window) = weak.upgrade() {
+            window.window().set_minimized(true);
+        }
+    });
+    let weak = window.as_weak();
+    window.on_toggle_maximize(move || {
+        if let Some(window) = weak.upgrade() {
+            let maximized = !window.window().is_maximized();
+            window.window().set_maximized(maximized);
+            window.set_is_maximized(maximized);
+        }
+    });
+    let weak = window.as_weak();
+    window.on_close_window(move || {
+        if TRAY_READY.load(Ordering::Relaxed) {
+            if let Some(window) = weak.upgrade() {
+                let _ = window.hide();
+            }
+        } else {
+            let _ = slint::quit_event_loop();
+        }
+    });
+}
+
 /// Shows the window and puts it in front.
 fn bring_up(window: &AppWindow) {
     let _ = window.show();
+    shell::style_frame(window.window());
     window.window().set_minimized(false);
 }
 
