@@ -15,6 +15,7 @@ use crate::status::StatusHub;
 pub mod baits;
 pub mod guard;
 pub mod link;
+pub mod shield;
 
 /// The answer to a request, computed off the pipe's task.
 pub type Reply = Pin<Box<dyn Future<Output = Outcome> + Send>>;
@@ -42,6 +43,10 @@ pub trait Module: Send + Sync {
     fn handle(&self, _request: &Request) -> Option<Reply> {
         None
     }
+
+    /// Undoes what must not outlive the service, such as system settings
+    /// the module changed. Called once at shutdown, in reverse start order.
+    fn stop(&self) {}
 }
 
 /// What a module may use from the rest of the service.
@@ -61,5 +66,6 @@ pub fn all() -> Vec<Arc<dyn Module>> {
         Arc::new(link::FrontEndLink::default()),
         Arc::new(baits::Baits::default()),
         Arc::new(guard::Guard::default()),
+        Arc::new(shield::Shield::default()),
     ]
 }

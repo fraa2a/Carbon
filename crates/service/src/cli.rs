@@ -1,4 +1,5 @@
-//! `carbon-svc baits ...`: look at and manage baits from a terminal, without
+//! `carbon-svc baits ...` and `carbon-svc shield ...`: look at and manage baits,
+//! and repair the network settings, from a terminal, without
 //! the service running. Meant for development, support and uninstalling.
 
 use anyhow::{Result, bail};
@@ -75,5 +76,20 @@ pub fn remove_all() -> Result<()> {
     for path in kept {
         println!("Left in place because something changed it: {}", path.display());
     }
+    Ok(())
+}
+
+pub fn shield(action: Option<&str>) -> Result<()> {
+    match action {
+        Some("restore") => restore_dns(),
+        _ => bail!("use `shield restore`"),
+    }
+}
+
+/// Gives every adapter the DNS setting it had before Carbon, e.g. after the
+/// service was killed while the site blocker was on.
+pub fn restore_dns() -> Result<()> {
+    let restored = crate::modules::shield::restore_dns()?;
+    println!("Gave the DNS back to {restored} network adapters.");
     Ok(())
 }

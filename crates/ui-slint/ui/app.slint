@@ -39,6 +39,26 @@ export struct BaitRow {
     warning: string,
 }
 
+export struct ShieldListRow {
+    id: string,
+    title: string,
+    blurb: string,
+    meta: string,
+    enabled: bool,
+}
+
+export struct BlockedRow {
+    domain: string,
+    detail: string,
+}
+
+export struct ResolverRow {
+    id: string,
+    title: string,
+    blurb: string,
+    chosen: bool,
+}
+
 global Theme {
     // Jet black neutrals. Colour below is reserved for state.
     out property <color> jet-1000: #000000;
@@ -494,6 +514,210 @@ component CatchItem inherits Rectangle {
     Hairline { y: parent.height - 1px; }
 }
 
+component SectionTitle inherits VerticalLayout {
+    in property <string> text;
+    in property <string> note;
+    padding-top: 40px;
+    padding-bottom: 4px;
+    spacing: 4px;
+    Text {
+        text: root.text;
+        color: Theme.jet-50;
+        font-size: 16px;
+        font-weight: 600;
+    }
+    if root.note != "": Text {
+        text: root.note;
+        color: Theme.jet-400;
+        font-size: 13px;
+        wrap: word-wrap;
+    }
+}
+
+component ShieldListItem inherits Rectangle {
+    in property <ShieldListRow> item;
+    callback set-enabled(bool);
+
+    HorizontalLayout {
+        padding-top: 14px;
+        padding-bottom: 14px;
+        spacing: 14px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 3px;
+            Text {
+                text: root.item.title;
+                color: root.item.enabled ? Theme.jet-50 : Theme.jet-300;
+                font-size: 14px;
+                font-weight: 600;
+            }
+            Text {
+                text: root.item.blurb;
+                color: Theme.jet-300;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+            if root.item.meta != "": Text {
+                text: root.item.meta;
+                color: Theme.jet-400;
+                font-size: 12px;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Toggle {
+                on: root.item.enabled;
+                accessible-label: (root.item.enabled ? "Stop blocking " : "Block ") + root.item.title;
+                clicked => { root.set-enabled(!root.item.enabled); }
+            }
+        }
+    }
+    Hairline { y: parent.height - 1px; }
+}
+
+// A site name with what to do about it.
+component SiteItem inherits Rectangle {
+    in property <string> domain;
+    in property <string> detail;
+    in property <string> action;
+    callback act;
+
+    HorizontalLayout {
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 14px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: root.domain;
+                color: Theme.jet-100;
+                font-size: 14px;
+                overflow: elide;
+            }
+            if root.detail != "": Text {
+                text: root.detail;
+                color: Theme.jet-400;
+                font-size: 12px;
+                overflow: elide;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                label: root.action;
+                accessible-label: root.action + " " + root.domain;
+                clicked => { root.act(); }
+            }
+        }
+    }
+    Hairline { y: parent.height - 1px; }
+}
+
+component ResolverItem inherits Pressable {
+    in property <ResolverRow> item;
+    accessible-role: radio-button;
+    accessible-label: self.item.title;
+    accessible-checkable: true;
+    accessible-checked: self.item.chosen;
+    border-radius: 6px;
+    background: self.has-hover && !self.item.chosen ? Theme.jet-900 : transparent;
+    min-height: layout.preferred-height;
+
+    layout := HorizontalLayout {
+        padding: 10px;
+        padding-left: 0px;
+        spacing: 14px;
+        VerticalLayout {
+            padding-top: 3px;
+            alignment: start;
+            Rectangle {
+                width: 14px;
+                height: 14px;
+                border-radius: 7px;
+                border-width: 1.5px;
+                border-color: root.item.chosen ? Theme.jet-50 : Theme.jet-500;
+                Rectangle {
+                    width: 6px;
+                    height: 6px;
+                    border-radius: 3px;
+                    background: root.item.chosen ? Theme.jet-50 : transparent;
+                }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+            Text {
+                text: root.item.title;
+                color: root.item.chosen ? Theme.jet-50 : Theme.jet-200;
+                font-size: 14px;
+                font-weight: root.item.chosen ? 600 : 400;
+            }
+            Text {
+                text: root.item.blurb;
+                color: Theme.jet-400;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
+// Today's lookups as one line; the blocked share is the lit part.
+component Sieve inherits VerticalLayout {
+    in property <string> blocked;
+    in property <string> lookups;
+    in property <float> share;
+    spacing: 14px;
+
+    HorizontalLayout {
+        spacing: 48px;
+        alignment: start;
+        VerticalLayout {
+            spacing: 2px;
+            Text {
+                text: root.blocked;
+                color: Theme.jet-50;
+                font-size: 32px;
+                font-weight: 700;
+                letter-spacing: -0.6px;
+            }
+            Text {
+                text: "blocked today";
+                color: Theme.jet-400;
+                font-size: 13px;
+            }
+        }
+        VerticalLayout {
+            spacing: 2px;
+            Text {
+                text: root.lookups;
+                color: Theme.jet-300;
+                font-size: 32px;
+                font-weight: 700;
+                letter-spacing: -0.6px;
+            }
+            Text {
+                text: "sites looked up today";
+                color: Theme.jet-400;
+                font-size: 13px;
+            }
+        }
+    }
+    Rectangle {
+        height: 4px;
+        background: Theme.jet-800;
+        Rectangle {
+            x: 0px;
+            width: parent.width * root.share;
+            background: Theme.jet-100;
+            animate width { duration: 300ms; easing: ease-out; }
+        }
+    }
+}
+
 component BaitItem inherits VerticalLayout {
     in property <BaitRow> item;
     callback set-enabled(bool);
@@ -651,8 +875,20 @@ export component AppWindow inherits Window {
     // Baits
     in property <bool> has-baits;
     in property <[BaitRow]> baits;
+    // Network
+    in property <bool> has-shield;
+    in property <bool> shield-on;
+    in property <string> shield-state;
+    in property <int> shield-tone: 0;
+    in property <string> shield-blocked;
+    in property <string> shield-lookups;
+    in property <float> shield-share;
+    in property <[ShieldListRow]> shield-lists;
+    in property <[BlockedRow]> shield-recent;
+    in property <[string]> shield-allowed;
+    in property <[ResolverRow]> shield-resolvers;
 
-    // 0 Home, 1 Baits, 2 History.
+    // 0 Home, 1 Baits, 2 History, 3 Network.
     in-out property <int> page: 0;
 
     callback set-bait-enabled(string, bool);
@@ -660,6 +896,11 @@ export component AppWindow inherits Window {
     callback check-now();
     // true: remove the program, false: let it run.
     callback resolve-catch(int, bool);
+    callback set-shield(bool);
+    callback set-shield-list(string, bool);
+    // true: unblock the site, false: block it again.
+    callback allow-site(string, bool);
+    callback set-resolver(string);
 
     title: "Carbon";
     preferred-width: 1100px;
@@ -711,6 +952,12 @@ export component AppWindow inherits Window {
                     badge: root.armed > 0 ? root.armed : "";
                     selected: root.page == 1;
                     clicked => { root.page = 1; }
+                }
+                NavItem {
+                    label: "Network";
+                    icon: "M 10 2.75 A 7.25 7.25 0 1 1 9.99 2.75 Z M 2.75 10 L 17.25 10 M 10 2.75 C 7.25 5.5 7.25 14.5 10 17.25 C 12.75 14.5 12.75 5.5 10 2.75 Z";
+                    selected: root.page == 3;
+                    clicked => { root.page = 3; }
                 }
                 NavItem {
                     label: "History";
@@ -929,6 +1176,129 @@ export component AppWindow inherits Window {
                 for c in root.history: CatchItem {
                     item: c;
                     resolve(remove) => { root.resolve-catch(c.id, remove); }
+                }
+            }
+        }
+
+        if root.page == 3: Flickable {
+            content-height: net.preferred-height;
+            net := VerticalLayout {
+                width: parent.width;
+                padding: 44px;
+                padding-top: 40px;
+
+                HorizontalLayout {
+                    spacing: 24px;
+                    VerticalLayout {
+                        spacing: 8px;
+                        horizontal-stretch: 1;
+                        Text {
+                            text: "Site blocker";
+                            color: Theme.jet-50;
+                            font-size: 28px;
+                            font-weight: 700;
+                            letter-spacing: -0.4px;
+                        }
+                        Text {
+                            text: "Carbon looks up every site your PC visits. The ones on the lists you turn on never load, in any app. Everything else is looked up the way you choose below.";
+                            color: Theme.jet-300;
+                            font-size: 14px;
+                            wrap: word-wrap;
+                            max-width: 640px;
+                        }
+                    }
+                    if root.has-shield: VerticalLayout {
+                        alignment: start;
+                        padding-top: 8px;
+                        Toggle {
+                            on: root.shield-on;
+                            accessible-label: "Site blocker";
+                            clicked => { root.set-shield(!root.shield-on); }
+                        }
+                    }
+                }
+
+                if !root.has-shield: VerticalLayout {
+                    padding-top: 24px;
+                    Text {
+                        text: "Waiting for the Carbon service.";
+                        color: Theme.jet-300;
+                        font-size: 14px;
+                    }
+                }
+
+                if root.has-shield: HorizontalLayout {
+                    padding-top: 20px;
+                    spacing: 10px;
+                    VerticalLayout {
+                        padding-top: 5px;
+                        alignment: start;
+                        Rectangle {
+                            width: 8px;
+                            height: 8px;
+                            background: Theme.tone-color(root.shield-tone);
+                        }
+                    }
+                    Text {
+                        text: root.shield-state;
+                        color: root.shield-tone == 3 ? Theme.bad : root.shield-tone == 2 ? Theme.warn : Theme.jet-200;
+                        font-size: 14px;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                    }
+                }
+
+                if root.has-shield: VerticalLayout {
+                    padding-top: 36px;
+                    Sieve {
+                        blocked: root.shield-blocked;
+                        lookups: root.shield-lookups;
+                        share: root.shield-share;
+                    }
+                }
+
+                if root.has-shield: SectionTitle {
+                    text: "Lists";
+                    note: "Updated every day from HaGeZi's public blocklists.";
+                }
+                for list in root.shield-lists: ShieldListItem {
+                    item: list;
+                    set-enabled(on) => { root.set-shield-list(list.id, on); }
+                }
+
+                if root.has-shield: SectionTitle {
+                    text: "Blocked recently";
+                    note: "If a page you need stopped working, unblock the site it needs.";
+                }
+                if root.has-shield && root.shield-recent.length == 0: Text {
+                    text: "Nothing blocked yet today.";
+                    color: Theme.jet-300;
+                    font-size: 14px;
+                }
+                for site in root.shield-recent: SiteItem {
+                    domain: site.domain;
+                    detail: site.detail;
+                    action: "Unblock";
+                    act => { root.allow-site(site.domain, true); }
+                }
+
+                if root.shield-allowed.length > 0: SectionTitle {
+                    text: "Sites you unblocked";
+                    note: "These load even when a list holds them, along with everything under them.";
+                }
+                for site in root.shield-allowed: SiteItem {
+                    domain: site;
+                    action: "Block again";
+                    act => { root.allow-site(site, false); }
+                }
+
+                if root.has-shield: SectionTitle {
+                    text: "Looking up the rest";
+                    note: "Where Carbon asks for the address of every site it lets through.";
+                }
+                for resolver in root.shield-resolvers: ResolverItem {
+                    item: resolver;
+                    clicked => { root.set-resolver(resolver.id); }
                 }
             }
         }

@@ -2,7 +2,8 @@
 //! so the wording can be checked without opening a window.
 
 use carbon_client::{
-    AppState, BaitCategory, BaitInfo, CatchInfo, CatchState, Connection, ModuleState, PlacementState, Protection,
+    AppState, BaitCategory, BaitInfo, BlockedSite, CatchInfo, CatchState, Connection, ModuleState, PlacementState,
+    Protection, ShieldInfo, ShieldList, ShieldState,
 };
 
 /// How often the service checks the baits on its own. Mirrors the service's
@@ -47,6 +48,46 @@ pub struct Screen {
     pub catch_alert: Option<CatchAlert>,
     pub waiting: usize,
     pub history: Option<Vec<CatchLine>>,
+    pub shield: Option<ShieldView>,
+}
+
+/// The site blocker page.
+pub struct ShieldView {
+    pub on: bool,
+    /// One sentence on what it is doing, or what is wrong.
+    pub state: String,
+    pub tone: Tone,
+    /// `1,234`.
+    pub blocked: String,
+    pub lookups: String,
+    /// Blocked lookups as a share of all of today's, 0 to 1.
+    pub share: f32,
+    pub lists: Vec<ListLine>,
+    pub recent: Vec<BlockedLine>,
+    pub allowed: Vec<String>,
+    pub resolvers: Vec<ResolverLine>,
+}
+
+pub struct ListLine {
+    pub id: String,
+    pub title: String,
+    pub blurb: String,
+    /// `230,861 sites · updated 3 hours ago`.
+    pub meta: String,
+    pub enabled: bool,
+}
+
+pub struct BlockedLine {
+    pub domain: String,
+    /// `Ads and trackers · 12 times today · 2 minutes ago`.
+    pub detail: String,
+}
+
+pub struct ResolverLine {
+    pub id: String,
+    pub title: String,
+    pub blurb: String,
+    pub chosen: bool,
 }
 
 pub struct CatchAlert {
@@ -212,8 +253,80 @@ impl Screen {
             catch_alert,
             waiting,
             history,
+            shield: state.shield.as_ref().map(|shield| shield_view(shield, now)),
         }
     }
+}
+
+fn shield_view(shield: &ShieldInfo, now: u64) -> ShieldView {
+    let (state, tone) = match &shield.state {
+        ShieldState::On => ("On. Sites on the lists you turned on do not load, in any app.".to_owned(), Tone::Good),
+        ShieldState::Off => ("Off. Windows looks up sites the usual way.".to_owned(), Tone::Neutral),
+        ShieldState::Limited(reason) => (reason.clone(), Tone::Warn),
+        ShieldState::Failed(reason) => (reason.clone(), Tone::Bad),
+    };
+    let share = match shield.lookups_today {
+        0 => 0.0,
+        lookups => (shield.blocked_today as f32 / lookups as f32).min(1.0),
+    };
+    ShieldView {
+        on: shield.enabled,
+        state,
+        tone,
+        blocked: group_digits(shield.blocked_today),
+        lookups: group_digits(shield.lookups_today),
+        share,
+        lists: shield.lists.iter().map(|list| list_line(list, now)).collect(),
+        recent: shield.recent.iter().map(|site| blocked_line(site, now)).collect(),
+        allowed: shield.allowed.clone(),
+        resolvers: shield
+            .resolvers
+            .iter()
+            .map(|r| ResolverLine {
+                id: r.id.clone(),
+                title: r.title.clone(),
+                blurb: r.blurb.clone(),
+                chosen: r.id == shield.resolver,
+            })
+            .collect(),
+    }
+}
+
+fn list_line(list: &ShieldList, now: u64) -> ListLine {
+    let meta = match (list.enabled, list.sites, list.updated_at) {
+        (false, _, _) => String::new(),
+        (true, None, _) => "Downloading".to_owned(),
+        (true, Some(sites), Some(at)) => {
+            format!("{} sites \u{00b7} updated {}", group_digits(sites.into()), ago_text(now.saturating_sub(at)))
+        }
+        (true, Some(sites), None) => format!("{} sites", group_digits(sites.into())),
+    };
+    ListLine { id: list.id.clone(), title: list.title.clone(), blurb: list.blurb.clone(), meta, enabled: list.enabled }
+}
+
+fn blocked_line(site: &BlockedSite, now: u64) -> BlockedLine {
+    let times = match site.count {
+        0 => String::new(),
+        1 => " \u{00b7} once today".to_owned(),
+        n => format!(" \u{00b7} {n} times today"),
+    };
+    BlockedLine {
+        domain: site.domain.clone(),
+        detail: format!("{}{times} \u{00b7} {}", site.list, ago_text(now.saturating_sub(site.at))),
+    }
+}
+
+/// `12345` becomes `12,345`.
+fn group_digits(value: u64) -> String {
+    let digits = value.to_string();
+    let mut out = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
 }
 
 fn is_armed(bait: &BaitInfo) -> bool {

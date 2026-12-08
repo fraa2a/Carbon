@@ -10,9 +10,9 @@ mod connection;
 use std::sync::Arc;
 
 pub use carbon_proto::{
-    BaitCategory, BaitInfo, CatchAction, CatchInfo, CatchState, ModuleHealth, ModuleState, Placement,
-    PlacementState, Protection,
-    ProtoError, Request, Response, ServiceStatus,
+    BaitCategory, BaitInfo, BlockedSite, CatchAction, CatchInfo, CatchState, ModuleHealth, ModuleState, Placement,
+    PlacementState, Protection, ProtoError, Request, Response, ServiceStatus, ShieldInfo, ShieldList, ShieldResolver,
+    ShieldState,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -31,6 +31,8 @@ pub struct AppState {
     pub baits_checked_at: Option<u64>,
     /// Programs Carbon caught, newest first. Same rule as `status`.
     pub catches: Option<Vec<CatchInfo>>,
+    /// The site blocker. Same rule as `status`.
+    pub shield: Option<ShieldInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

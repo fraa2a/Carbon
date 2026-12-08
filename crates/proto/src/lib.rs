@@ -15,10 +15,12 @@ mod catches;
 mod framing;
 #[cfg(feature = "io")]
 pub mod io;
+mod shield;
 mod status;
 
 pub use baits::{BaitCategory, BaitInfo, Placement, PlacementState};
 pub use catches::{CatchAction, CatchInfo, CatchState};
+pub use shield::{BlockedSite, ShieldInfo, ShieldList, ShieldResolver, ShieldState};
 pub use framing::{FrameError, MAX_FRAME_BYTES, decode_frame, encode_frame};
 pub use status::{ModuleHealth, ModuleState, Protection, ServiceStatus};
 
@@ -54,6 +56,15 @@ pub enum Request {
     ListCatches,
     /// The user's decision about one catch.
     ResolveCatch { id: u64, action: CatchAction },
+    GetShield,
+    SetShieldEnabled { enabled: bool },
+    /// Turns one blocklist on or off.
+    SetShieldList { id: String, enabled: bool },
+    /// Chooses how allowed sites are looked up, by resolver id.
+    SetShieldResolver { id: String },
+    /// Unblocks a site and everything under it (`allowed: true`), or takes
+    /// it off the user's list again.
+    SetSiteAllowed { domain: String, allowed: bool },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -83,6 +94,7 @@ pub enum Response {
         checked_at: Option<u64>,
     },
     Catches { catches: Vec<CatchInfo> },
+    Shield { shield: ShieldInfo },
 }
 
 /// Pushed by the service without being asked, to every connected front end.
@@ -97,6 +109,9 @@ pub enum Event {
     },
     /// Sent when a program is caught and after every decision.
     CatchesChanged { catches: Vec<CatchInfo> },
+    /// Sent after every change, and at most every few seconds while sites
+    /// are being blocked.
+    ShieldChanged { shield: ShieldInfo },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -108,6 +123,9 @@ pub enum ProtoError {
     NotIntroduced(String),
     /// The request names something that does not exist, e.g. an unknown bait id.
     NotFound(String),
+    /// The request carries a value that makes no sense, e.g. a site name
+    /// with spaces in it.
+    Invalid(String),
     Internal(String),
 }
 
@@ -117,6 +135,7 @@ impl std::fmt::Display for ProtoError {
             ProtoError::VersionMismatch(m) => write!(f, "protocol version mismatch: {m}"),
             ProtoError::NotIntroduced(m) => write!(f, "hello expected first: {m}"),
             ProtoError::NotFound(m) => write!(f, "not found: {m}"),
+            ProtoError::Invalid(m) => write!(f, "not valid: {m}"),
             ProtoError::Internal(m) => write!(f, "service error: {m}"),
         }
     }

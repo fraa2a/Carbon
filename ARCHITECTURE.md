@@ -59,6 +59,30 @@ carbon-svc baits check         # plant and check
 carbon-svc baits remove-all
 ```
 
+## Site blocker (`crates/service/src/modules/shield/`)
+
+Carbon answers the PC's DNS on 127.0.0.1:53 and [::1]:53 (UDP and TCP). A
+name on a turned-on list gets NXDOMAIN; everything else is forwarded.
+
+- `lists.rs` downloads the HaGeZi wildcard lists, keeps them in
+  `lists\<id>.txt` and refreshes them after 24 hours. In memory a list is one
+  sorted string plus offsets, searched by the name and each of its parents.
+- `filter.rs` decides: sites the user unblocked win, then the lists. Local
+  names (single words, `.lan`, `.local`, `.home.arpa`, private reverse lookups,
+  the adapters' DNS suffixes) always go to the network's DNS.
+- `upstream.rs` forwards over DNS over HTTPS to IP addresses (Quad9 or
+  Cloudflare), so it never needs DNS to find its resolver. When that fails it
+  falls back to the network's own DNS in plain UDP.
+- `adapters.rs` points every connected adapter at Carbon. Each adapter's own
+  setting is saved in `dns-backup.json` first and given back when the module
+  stops, when the blocker is turned off, on uninstall, and with
+  `carbon-svc shield restore` after a crash. The service restarts itself after
+  a crash, since the PC has no DNS while it is down.
+- `server.rs` serves the sockets; `stats.rs` counts today's lookups and blocks.
+
+`CARBON_SHIELD_ADAPTERS=off` serves DNS without touching the adapters, to test
+with `nslookup example.com 127.0.0.1`.
+
 ## Running it
 
 ```

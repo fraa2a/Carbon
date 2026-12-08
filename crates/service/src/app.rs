@@ -45,5 +45,8 @@ pub async fn run(shutdown: impl Future<Output = ()>) -> anyhow::Result<()> {
 
     shutdown.await;
     tracing::info!("Carbon service stopping");
+    for module in modules.iter().rev() {
+        module.stop();
+    }
     Ok(())
 }

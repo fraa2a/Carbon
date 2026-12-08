@@ -5,8 +5,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use windows_service::service::{
-    ServiceAccess, ServiceControl, ServiceControlAccept, ServiceErrorControl, ServiceExitCode,
-    ServiceInfo, ServiceStartType, ServiceState, ServiceStatus, ServiceType,
+    ServiceAccess, ServiceAction, ServiceActionType, ServiceControl, ServiceControlAccept, ServiceErrorControl,
+    ServiceExitCode, ServiceFailureActions, ServiceFailureResetPeriod, ServiceInfo, ServiceStartType, ServiceState,
+    ServiceStatus, ServiceType,
 };
 use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
@@ -110,6 +111,17 @@ pub fn install() -> Result<()> {
         .create_service(&info, ServiceAccess::CHANGE_CONFIG | ServiceAccess::START)
         .context("cannot create the service")?;
     service.set_description(DESCRIPTION)?;
+    // While the site blocker is on, the PC's DNS points at this service: if
+    // it crashed and stayed down, no site would open. Windows restarts it.
+    let restart = ServiceAction { action_type: ServiceActionType::Restart, delay: Duration::from_secs(2) };
+    service
+        .update_failure_actions(ServiceFailureActions {
+            reset_period: ServiceFailureResetPeriod::After(Duration::from_secs(24 * 60 * 60)),
+            reboot_msg: None,
+            command: None,
+            actions: Some(vec![restart.clone(), restart.clone(), restart]),
+        })
+        .context("cannot tell Windows to restart the service after a crash")?;
     service.start::<&str>(&[]).context("service created but did not start")?;
     println!("Carbon service installed and started.");
     Ok(())
@@ -139,5 +151,6 @@ pub fn uninstall() -> Result<()> {
     // After the service stopped, so nothing replants while we remove.
     let lifted = crate::modules::guard::remove_all_blocks()?;
     println!("Lifted {lifted} firewall blocks.");
+    crate::cli::restore_dns()?;
     crate::cli::remove_all()
 }

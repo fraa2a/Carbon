@@ -59,6 +59,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let action = if remove { CatchAction::Remove } else { CatchAction::Allow };
         send(&actions, Request::ResolveCatch { id: id as u64, action });
     });
+    let actions = client.clone();
+    window.on_set_shield(move |enabled| send(&actions, Request::SetShieldEnabled { enabled }));
+    let actions = client.clone();
+    window.on_set_shield_list(move |id, enabled| {
+        send(&actions, Request::SetShieldList { id: id.into(), enabled });
+    });
+    let actions = client.clone();
+    window.on_allow_site(move |domain, allowed| {
+        send(&actions, Request::SetSiteAllowed { domain: domain.into(), allowed });
+    });
+    let actions = client.clone();
+    window.on_set_resolver(move |id| send(&actions, Request::SetShieldResolver { id: id.into() }));
 
     window.run()?;
     Ok(())
@@ -156,6 +168,8 @@ fn show(window: &AppWindow, screen: view::Screen) {
             .collect(),
     ));
 
+    show_shield(window, screen.shield);
+
     window.set_has_baits(screen.baits.is_some());
     window.set_baits(model(
         screen
@@ -175,6 +189,47 @@ fn show(window: &AppWindow, screen: view::Screen) {
                 changed: b.changed,
                 warning: b.warning.into(),
             })
+            .collect(),
+    ));
+}
+
+fn show_shield(window: &AppWindow, shield: Option<view::ShieldView>) {
+    window.set_has_shield(shield.is_some());
+    let Some(shield) = shield else {
+        window.set_shield_lists(model(Vec::new()));
+        window.set_shield_recent(model(Vec::new()));
+        window.set_shield_allowed(model(Vec::new()));
+        window.set_shield_resolvers(model(Vec::new()));
+        return;
+    };
+    window.set_shield_on(shield.on);
+    window.set_shield_state(shield.state.into());
+    window.set_shield_tone(shield.tone as i32);
+    window.set_shield_blocked(shield.blocked.into());
+    window.set_shield_lookups(shield.lookups.into());
+    window.set_shield_share(shield.share);
+    window.set_shield_lists(model(
+        shield
+            .lists
+            .into_iter()
+            .map(|l| ShieldListRow {
+                id: l.id.into(),
+                title: l.title.into(),
+                blurb: l.blurb.into(),
+                meta: l.meta.into(),
+                enabled: l.enabled,
+            })
+            .collect(),
+    ));
+    window.set_shield_recent(model(
+        shield.recent.into_iter().map(|b| BlockedRow { domain: b.domain.into(), detail: b.detail.into() }).collect(),
+    ));
+    window.set_shield_allowed(model(shield.allowed.into_iter().map(SharedString::from).collect()));
+    window.set_shield_resolvers(model(
+        shield
+            .resolvers
+            .into_iter()
+            .map(|r| ResolverRow { id: r.id.into(), title: r.title.into(), blurb: r.blurb.into(), chosen: r.chosen })
             .collect(),
     ));
 }
