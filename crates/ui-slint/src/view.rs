@@ -1,7 +1,11 @@
 //! Turns [`AppState`] into what the screen says. Plain data, no Slint types,
 //! so the wording can be checked without opening a window.
 
-use carbon_client::{AppState, BaitInfo, Connection, ModuleState, PlacementState, Protection};
+use carbon_client::{AppState, BaitCategory, BaitInfo, Connection, ModuleState, PlacementState, Protection};
+
+/// How often the service checks the baits on its own. Mirrors the service's
+/// `CHECK_INTERVAL`; only used to draw the round to scale.
+const CHECK_INTERVAL_SECS: u64 = 10 * 60;
 
 /// Matches the `tone` values in `ui/app.slint`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -12,60 +16,69 @@ pub enum Tone {
     Bad = 3,
 }
 
+/// Matches the `mark` values in `ui/app.slint`: how a station is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    /// Filled square.
+    Armed = 0,
+    /// Hollow square: wanted, but nothing could be planted.
+    Idle = 1,
+    /// Struck square: something rewrote the bait.
+    Changed = 2,
+    /// Faint hollow square: the user removed it.
+    Off = 3,
+}
+
 pub struct Screen {
     pub headline: String,
     pub detail: String,
     pub tone: Tone,
+    /// Bottom of the side rail, e.g. `Service 0.1.0`.
+    pub service: String,
+    pub service_tone: Tone,
     pub modules: Vec<ModuleLine>,
+    pub round: Option<Round>,
+    pub alert: Option<Alert>,
+    pub armed: usize,
+    pub baits: Option<Vec<BaitLine>>,
+}
+
+/// The bait check drawn as a watchman's round.
+pub struct Round {
+    pub stations: Vec<StationGroup>,
+    /// `Checked 3 minutes ago` or `First check running`.
+    pub when: String,
+    /// Time since the last check as a share of the check interval, 0 to 1.
+    pub elapsed: f32,
+}
+
+pub struct StationGroup {
+    pub label: String,
+    /// `3 of 4`.
+    pub count: String,
+    pub marks: Vec<Mark>,
+}
+
+/// A bait something rewrote. Stays on screen until the user replants it.
+pub struct Alert {
+    pub bait_id: String,
+    pub title: String,
+    pub detail: String,
 }
 
 pub struct BaitLine {
     pub id: String,
+    /// The kind heading, set only on the first bait of each kind.
+    pub section: String,
     pub title: String,
-    pub state: String,
+    pub blurb: String,
     pub location: String,
+    pub state: String,
+    pub mark: Mark,
     pub tone: Tone,
     pub enabled: bool,
     pub changed: bool,
-}
-
-/// The bait list and its heading, e.g. `Baits · 14 armed`.
-pub fn baits(state: &AppState) -> (String, Vec<BaitLine>) {
-    let Some(baits) = &state.baits else { return ("Baits".into(), vec![]) };
-    let lines: Vec<BaitLine> = baits.iter().map(bait_line).collect();
-    let armed: usize = baits
-        .iter()
-        .flat_map(|b| &b.placements)
-        .filter(|p| p.state.is_armed())
-        .count();
-    (format!("Baits \u{00b7} {armed} armed"), lines)
-}
-
-fn bait_line(bait: &BaitInfo) -> BaitLine {
-    let armed = bait.placements.iter().find(|p| p.state.is_armed());
-    let changed = bait.placements.iter().any(|p| p.state == PlacementState::Changed);
-    let (state, tone) = if changed {
-        ("Something changed it".to_owned(), Tone::Bad)
-    } else if armed.is_some() {
-        ("Armed".to_owned(), Tone::Good)
-    } else if !bait.enabled {
-        ("Off".to_owned(), Tone::Neutral)
-    } else {
-        let reason = bait.placements.iter().find_map(|p| match &p.state {
-            PlacementState::Skipped { reason } => Some(reason.clone()),
-            _ => None,
-        });
-        (reason.unwrap_or_else(|| "Not planted".into()), Tone::Neutral)
-    };
-    BaitLine {
-        id: bait.id.clone(),
-        title: bait.title.clone(),
-        location: armed.map(|p| p.location.clone()).unwrap_or_default(),
-        state,
-        tone,
-        enabled: bait.enabled,
-        changed,
-    }
+    pub warning: String,
 }
 
 pub struct ModuleLine {
@@ -74,35 +87,197 @@ pub struct ModuleLine {
     pub tone: Tone,
 }
 
+const KINDS: [BaitCategory; 5] = [
+    BaitCategory::Files,
+    BaitCategory::Browsers,
+    BaitCategory::Wallets,
+    BaitCategory::Apps,
+    BaitCategory::Credentials,
+];
+
+fn kind_label(kind: BaitCategory) -> &'static str {
+    match kind {
+        BaitCategory::Files => "Files",
+        BaitCategory::Browsers => "Browsers",
+        BaitCategory::Wallets => "Crypto wallets",
+        BaitCategory::Apps => "Apps",
+        BaitCategory::Credentials => "Keys and logins",
+    }
+}
+
 impl Screen {
-    pub fn from_state(state: &AppState) -> Self {
-        match (&state.connection, &state.status) {
-            (Connection::Unavailable { reason }, _) => Screen {
-                headline: "Not protected".into(),
-                detail: format!("{}. Trying again every second.", capitalize(reason)),
-                tone: Tone::Bad,
-                modules: vec![],
-            },
+    /// `now` is seconds since the Unix epoch, passed in so the wording can be
+    /// tested and the window can refresh "3 minutes ago" on a timer.
+    pub fn from_state(state: &AppState, now: u64) -> Self {
+        let baits = state.baits.as_deref();
+        let armed = baits.map_or(0, |b| b.iter().filter(|b| is_armed(b)).count());
+        let alert = baits.and_then(|b| b.iter().find(|b| is_changed(b))).map(|bait| Alert {
+            bait_id: bait.id.clone(),
+            title: format!("Something changed the {} bait", bait.title),
+            detail: "A program rewrote this fake file. Carbon left it as it was found. \
+                     Replant it to set the trap again."
+                .into(),
+        });
+        let lines = baits.map(bait_lines);
+        let round = baits.map(|b| round(b, state.baits_checked_at, now));
+
+        let (headline, detail, tone, service, service_tone, modules) = match (&state.connection, &state.status) {
+            (Connection::Unavailable { reason }, _) => (
+                "Not protected".to_owned(),
+                format!("{}. Carbon keeps trying to reach it every second.", capitalize(reason)),
+                Tone::Bad,
+                "Service offline".to_owned(),
+                Tone::Bad,
+                vec![],
+            ),
             (Connection::Connected, Some(status)) => {
                 let (headline, tone) = match status.protection {
+                    // A rewritten bait may be a thief at work: never call
+                    // that "Protected" in green.
+                    Protection::Protected if alert.is_some() => ("Needs a look", Tone::Warn),
                     Protection::Protected => ("Protected", Tone::Good),
                     Protection::Partial => ("Partly protected", Tone::Warn),
                     Protection::AtRisk => ("At risk", Tone::Bad),
                 };
-                Screen {
-                    headline: headline.into(),
-                    detail: format!("Carbon service {}", status.service_version),
+                let detail = match baits {
+                    None => "Getting the baits ready.".to_owned(),
+                    Some(_) if armed == 0 => "No baits are in place yet.".to_owned(),
+                    Some(_) => format!(
+                        "{} fake {} in place where thieves look. Carbon checks on them every 10 minutes.",
+                        armed,
+                        if armed == 1 { "file is" } else { "files are" }
+                    ),
+                };
+                (
+                    headline.to_owned(),
+                    detail,
                     tone,
-                    modules: status.modules.iter().map(module_line).collect(),
-                }
+                    format!("Service {}", status.service_version),
+                    Tone::Good,
+                    status.modules.iter().map(module_line).collect(),
+                )
             }
-            _ => Screen {
-                headline: "Connecting".into(),
-                detail: "Reaching the Carbon service.".into(),
-                tone: Tone::Neutral,
-                modules: vec![],
-            },
+            _ => (
+                "Connecting".to_owned(),
+                "Reaching the Carbon service.".to_owned(),
+                Tone::Neutral,
+                "Connecting".to_owned(),
+                Tone::Neutral,
+                vec![],
+            ),
+        };
+
+        Screen { headline, detail, tone, service, service_tone, modules, round, alert, armed, baits: lines }
+    }
+}
+
+fn is_armed(bait: &BaitInfo) -> bool {
+    bait.placements.iter().any(|p| p.state.is_armed())
+}
+
+fn is_changed(bait: &BaitInfo) -> bool {
+    bait.placements.iter().any(|p| p.state == PlacementState::Changed)
+}
+
+fn mark(bait: &BaitInfo) -> Mark {
+    if is_changed(bait) {
+        Mark::Changed
+    } else if is_armed(bait) {
+        Mark::Armed
+    } else if !bait.enabled {
+        Mark::Off
+    } else {
+        Mark::Idle
+    }
+}
+
+fn round(baits: &[BaitInfo], checked_at: Option<u64>, now: u64) -> Round {
+    let stations = KINDS
+        .iter()
+        .filter_map(|&kind| {
+            // Only planted baits are on the round. One left out on purpose
+            // (its app is installed, a removed bait) is not a gap, and showing
+            // it as one would worry people for nothing.
+            let planted: Vec<Mark> = baits
+                .iter()
+                .filter(|b| b.category == kind)
+                .map(mark)
+                .filter(|m| matches!(m, Mark::Armed | Mark::Changed))
+                .collect();
+            if planted.is_empty() {
+                return None;
+            }
+            let changed = planted.iter().filter(|&&m| m == Mark::Changed).count();
+            let count = match changed {
+                0 => format!("{} in place", planted.len()),
+                n => format!("{n} changed"),
+            };
+            Some(StationGroup { label: kind_label(kind).to_owned(), count, marks: planted })
+        })
+        .collect();
+    let (when, elapsed) = match checked_at {
+        Some(at) => {
+            let ago = now.saturating_sub(at);
+            (format!("Checked {}", ago_text(ago)), (ago as f32 / CHECK_INTERVAL_SECS as f32).min(1.0))
         }
+        None => ("First check running".to_owned(), 0.0),
+    };
+    Round { stations, when, elapsed }
+}
+
+fn ago_text(secs: u64) -> String {
+    match secs {
+        0..60 => "just now".to_owned(),
+        60..120 => "1 minute ago".to_owned(),
+        120..3600 => format!("{} minutes ago", secs / 60),
+        3600..7200 => "1 hour ago".to_owned(),
+        _ => format!("{} hours ago", secs / 3600),
+    }
+}
+
+fn bait_lines(baits: &[BaitInfo]) -> Vec<BaitLine> {
+    let mut lines = Vec::with_capacity(baits.len());
+    for kind in KINDS {
+        let mut first = true;
+        for bait in baits.iter().filter(|b| b.category == kind) {
+            let mut line = bait_line(bait);
+            if first {
+                line.section = kind_label(kind).to_owned();
+                first = false;
+            }
+            lines.push(line);
+        }
+    }
+    lines
+}
+
+fn bait_line(bait: &BaitInfo) -> BaitLine {
+    let mark = mark(bait);
+    let armed = bait.placements.iter().find(|p| p.state.is_armed());
+    let (state, tone) = match mark {
+        Mark::Changed => ("Changed".to_owned(), Tone::Bad),
+        Mark::Armed => ("In place".to_owned(), Tone::Good),
+        Mark::Off => ("Removed".to_owned(), Tone::Neutral),
+        Mark::Idle => {
+            let reason = bait.placements.iter().find_map(|p| match &p.state {
+                PlacementState::Skipped { reason } => Some(reason.clone()),
+                _ => None,
+            });
+            (reason.unwrap_or_else(|| "Not planted yet".into()), Tone::Neutral)
+        }
+    };
+    BaitLine {
+        id: bait.id.clone(),
+        section: String::new(),
+        title: bait.title.clone(),
+        blurb: bait.blurb.clone(),
+        location: armed.map(|p| p.location.clone()).unwrap_or_default(),
+        state,
+        mark,
+        tone,
+        enabled: bait.enabled,
+        changed: mark == Mark::Changed,
+        warning: bait.warning.clone().unwrap_or_default(),
     }
 }
 

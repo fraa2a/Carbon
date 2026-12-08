@@ -34,6 +34,8 @@ struct Shared {
 #[derive(Default, Clone)]
 struct View {
     baits: Vec<BaitInfo>,
+    /// Seconds since the Unix epoch when the last successful check finished.
+    checked_at: Option<u64>,
     health: Option<ModuleState>,
 }
 
@@ -80,11 +82,11 @@ impl Module for Baits {
         let shared = self.shared.clone();
         let reply: Reply = match request.clone() {
             Request::ListBaits => Box::pin(async move {
-                let cached = shared.view.lock().expect("bait lock").baits.clone();
-                if cached.is_empty() {
+                let view = shared.view.lock().expect("bait lock").clone();
+                if view.baits.is_empty() {
                     Shared::check(shared, None).await
                 } else {
-                    Outcome::Ok(Response::Baits { baits: cached })
+                    Outcome::Ok(Response::Baits { baits: view.baits, checked_at: view.checked_at })
                 }
             }),
             Request::CheckBaits => Box::pin(Shared::check(shared, None)),
@@ -131,7 +133,7 @@ impl Shared {
                     Some(e) => ModuleState::Degraded { reason: format!("Cannot save what was planted: {e}") },
                     None => ModuleState::Running,
                 };
-                (Outcome::Ok(Response::Baits { baits: check.baits }), health)
+                (Outcome::Ok(Response::Baits { baits: check.baits, checked_at: Some(unix_now()) }), health)
             }
             Ok(Err(e)) => {
                 tracing::error!("bait check failed: {e:#}");
@@ -145,14 +147,15 @@ impl Shared {
 
         {
             let mut view = shared.view.lock().expect("bait lock");
-            if let Outcome::Ok(Response::Baits { baits }) = &outcome {
+            if let Outcome::Ok(Response::Baits { baits, checked_at }) = &outcome {
                 view.baits = baits.clone();
+                view.checked_at = *checked_at;
             }
             view.health = Some(health);
         }
         if let Some(context) = shared.context.lock().expect("bait lock").clone() {
-            if let Outcome::Ok(Response::Baits { baits }) = &outcome {
-                let _ = context.events.send(Event::BaitsChanged { baits: baits.clone() });
+            if let Outcome::Ok(Response::Baits { baits, checked_at }) = &outcome {
+                let _ = context.events.send(Event::BaitsChanged { baits: baits.clone(), checked_at: *checked_at });
             }
             context.status.publish_if_changed();
         }
@@ -162,4 +165,8 @@ impl Shared {
 
 fn unknown(id: &str) -> Outcome {
     Outcome::Error(ProtoError::NotFound(format!("no bait called `{id}`")))
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }

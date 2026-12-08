@@ -49,7 +49,7 @@ pub(crate) async fn run(
     on_change: OnChange,
 ) {
     let mut cell = StateCell {
-        state: AppState { connection: Connection::Connecting, status: None, baits: None },
+        state: AppState { connection: Connection::Connecting, status: None, baits: None, baits_checked_at: None },
         on_change,
     };
     (cell.on_change)(&cell.state);
@@ -67,6 +67,7 @@ pub(crate) async fn run(
             s.connection = Connection::Unavailable { reason };
             s.status = None;
             s.baits = None;
+            s.baits_checked_at = None;
         });
         if !wait_before_retry(&mut inbox).await {
             return;
@@ -182,9 +183,12 @@ fn handle_message(
                     let status = status.clone();
                     cell.update(|s| s.status = Some(status));
                 }
-                Ok(Response::Baits { baits }) => {
-                    let baits = baits.clone();
-                    cell.update(|s| s.baits = Some(baits));
+                Ok(Response::Baits { baits, checked_at }) => {
+                    let (baits, checked_at) = (baits.clone(), *checked_at);
+                    cell.update(|s| {
+                        s.baits = Some(baits);
+                        s.baits_checked_at = checked_at;
+                    });
                 }
                 Err(error) if id == 1 => return Err(error.to_string()),
                 Err(_) => {}
@@ -196,8 +200,11 @@ fn handle_message(
         ServerMessage::Event { event: Event::StatusChanged { status } } => {
             cell.update(|s| s.status = Some(status));
         }
-        ServerMessage::Event { event: Event::BaitsChanged { baits } } => {
-            cell.update(|s| s.baits = Some(baits));
+        ServerMessage::Event { event: Event::BaitsChanged { baits, checked_at } } => {
+            cell.update(|s| {
+                s.baits = Some(baits);
+                s.baits_checked_at = checked_at;
+            });
         }
     }
     Ok(())

@@ -25,6 +25,9 @@ pub struct AppState {
     pub status: Option<ServiceStatus>,
     /// The bait catalog with where each one is planted. Same rule as `status`.
     pub baits: Option<Vec<BaitInfo>>,
+    /// When the service last finished checking the baits, in seconds since
+    /// the Unix epoch.
+    pub baits_checked_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

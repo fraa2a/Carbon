@@ -82,7 +82,7 @@ pub fn all() -> &'static [BaitSpec] {
         BaitSpec {
             id: "password-list",
             title: "Password list",
-            blurb: "The first file grabbers look for on the Desktop.",
+            blurb: "A password list on the Desktop, the first place thieves look.",
             category: Files,
             default_on: true,
             warning: None,
@@ -97,7 +97,7 @@ pub fn all() -> &'static [BaitSpec] {
         BaitSpec {
             id: "passwords-home",
             title: "Passwords in your folder",
-            blurb: "Script stealers sweep the home folder for text files.",
+            blurb: "Simple stealers grab every text file in your user folder.",
             category: Files,
             default_on: true,
             warning: None,
@@ -112,7 +112,7 @@ pub fn all() -> &'static [BaitSpec] {
         BaitSpec {
             id: "passwords-documents",
             title: "Passwords in Documents",
-            blurb: "File grabbers collect text files named like password or login.",
+            blurb: "Stealers copy any file with \"password\" or \"login\" in its name.",
             category: Files,
             default_on: true,
             warning: None,
@@ -127,7 +127,7 @@ pub fn all() -> &'static [BaitSpec] {
         BaitSpec {
             id: "recovery-phrase",
             title: "Recovery phrase",
-            blurb: "Crypto stealers grep for seed, wallet and recovery.",
+            blurb: "Crypto thieves search your files for wallet recovery words.",
             category: Files,
             default_on: true,
             warning: None,
@@ -156,7 +156,7 @@ pub fn all() -> &'static [BaitSpec] {
         BaitSpec {
             id: "keepass",
             title: "KeePass database",
-            blurb: "Stealers collect .kdbx files to crack them offline.",
+            blurb: "Thieves copy password databases and try to crack them later.",
             category: Files,
             default_on: true,
             warning: None,
@@ -181,7 +181,7 @@ pub fn all() -> &'static [BaitSpec] {
         BaitSpec {
             id: "opera-profile",
             title: "Opera profile",
-            blurb: "Stealers read Opera's saved logins straight from its folder.",
+            blurb: "Stealers read saved Opera logins straight from its folder.",
             category: Browsers,
             default_on: true,
             warning: Some("If you install Opera later, it may open this fake profile before Carbon retires it."),
@@ -199,7 +199,7 @@ pub fn all() -> &'static [BaitSpec] {
         BaitSpec {
             id: "firefox-profile",
             title: "Firefox profile",
-            blurb: "Fake logins.json and key4.db in a profile Firefox never loads.",
+            blurb: "Fake saved logins in a Firefox profile Firefox never opens.",
             category: Browsers,
             default_on: true,
             warning: None,
@@ -219,7 +219,7 @@ pub fn all() -> &'static [BaitSpec] {
         BaitSpec {
             id: "metamask",
             title: "MetaMask wallet",
-            blurb: "The most targeted wallet extension, in its own fake browser profile.",
+            blurb: "The wallet thieves want most, in a fake browser profile of its own.",
             category: Wallets,
             default_on: true,
             warning: None,
@@ -239,7 +239,7 @@ pub fn all() -> &'static [BaitSpec] {
         BaitSpec {
             id: "exodus",
             title: "Exodus wallet",
-            blurb: "Fake seed.seco and passphrase.json where Exodus keeps them.",
+            blurb: "Fake wallet files where Exodus keeps its own.",
             category: Wallets,
             default_on: true,
             warning: None,
@@ -258,7 +258,7 @@ pub fn all() -> &'static [BaitSpec] {
         BaitSpec {
             id: "electrum",
             title: "Electrum wallet",
-            blurb: "A fake default_wallet file.",
+            blurb: "A fake wallet file where Electrum keeps its own.",
             category: Wallets,
             default_on: true,
             warning: None,
@@ -270,7 +270,7 @@ pub fn all() -> &'static [BaitSpec] {
         BaitSpec {
             id: "atomic",
             title: "Atomic wallet",
-            blurb: "Fake wallet storage where Atomic Wallet keeps it.",
+            blurb: "Fake wallet files where Atomic Wallet keeps its own.",
             category: Wallets,
             default_on: true,
             warning: None,
@@ -290,7 +290,7 @@ pub fn all() -> &'static [BaitSpec] {
         BaitSpec {
             id: "discord",
             title: "Discord login",
-            blurb: "Token grabbers read Discord's Local Storage.",
+            blurb: "Token grabbers steal Discord logins from this folder.",
             category: Apps,
             default_on: true,
             warning: None,
@@ -308,7 +308,7 @@ pub fn all() -> &'static [BaitSpec] {
         BaitSpec {
             id: "telegram",
             title: "Telegram session",
-            blurb: "A stolen tdata folder is a logged-in Telegram account.",
+            blurb: "A copied Telegram folder lets a thief into your account.",
             category: Apps,
             default_on: true,
             warning: None,
@@ -330,7 +330,7 @@ pub fn all() -> &'static [BaitSpec] {
         BaitSpec {
             id: "filezilla",
             title: "FileZilla servers",
-            blurb: "Saved FTP logins, kept in plain text by FileZilla.",
+            blurb: "FileZilla keeps saved server passwords in plain text.",
             category: Apps,
             default_on: true,
             warning: None,
@@ -343,7 +343,7 @@ pub fn all() -> &'static [BaitSpec] {
         BaitSpec {
             id: "aws-keys",
             title: "AWS keys",
-            blurb: "Cloud keys are worth money, so stealers copy the .aws folder.",
+            blurb: "Cloud keys are worth money, so stealers copy them first.",
             category: Credentials,
             default_on: true,
             warning: None,
@@ -362,7 +362,7 @@ pub fn all() -> &'static [BaitSpec] {
         BaitSpec {
             id: "git-credentials",
             title: "Git passwords",
-            blurb: "Where git keeps passwords in plain text when told to.",
+            blurb: "Where git can keep website passwords in plain text.",
             category: Credentials,
             default_on: true,
             warning: None,
@@ -380,10 +380,10 @@ pub fn all() -> &'static [BaitSpec] {
         BaitSpec {
             id: "ssh-key",
             title: "SSH key backup",
-            blurb: "Grabbers copy the whole .ssh folder.",
+            blurb: "Stealers copy the keys that log in to servers.",
             category: Credentials,
             default_on: false,
-            warning: Some("Goes in your real .ssh folder. ssh never reads this file name, but tools that scan .ssh will trip it."),
+            warning: Some("This goes in your real .ssh folder, next to your real keys. Nothing uses this file, but tools that scan the folder will set it off."),
             how: How::Custom {
                 fits: |_| Ok(()),
                 build: |u| Ok(vec![file(u.home.join(r".ssh\id_rsa_old.bak"), fake::ssh_private_key())]),
@@ -407,7 +407,7 @@ const fn chromium(id: &'static str, title: &'static str, browser: Browser) -> Ba
     BaitSpec {
         id,
         title,
-        blurb: "A fake profile next to your real ones. Stealers take every profile; the browser never opens this one.",
+        blurb: "A fake profile next to your real ones. Stealers take every profile, the browser never opens this one.",
         category: BaitCategory::Browsers,
         default_on: true,
         warning: None,

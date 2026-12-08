@@ -69,7 +69,13 @@ pub enum Outcome {
 pub enum Response {
     Hello { service_version: String, protocol_version: u32 },
     Status { status: ServiceStatus },
-    Baits { baits: Vec<BaitInfo> },
+    /// `checked_at`: seconds since the Unix epoch when the last bait check
+    /// finished. `None` until the first one has run.
+    Baits {
+        baits: Vec<BaitInfo>,
+        #[serde(default)]
+        checked_at: Option<u64>,
+    },
 }
 
 /// Pushed by the service without being asked, to every connected front end.
@@ -77,7 +83,11 @@ pub enum Response {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
     StatusChanged { status: ServiceStatus },
-    BaitsChanged { baits: Vec<BaitInfo> },
+    BaitsChanged {
+        baits: Vec<BaitInfo>,
+        #[serde(default)]
+        checked_at: Option<u64>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
