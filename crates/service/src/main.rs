@@ -4,9 +4,14 @@
 //!   carbon-svc            started by the Service Control Manager
 //!   carbon-svc console    runs in this terminal until Ctrl+C (development)
 //!   carbon-svc install    registers the service (administrator)
-//!   carbon-svc uninstall  stops and removes the service (administrator)
+//!   carbon-svc uninstall  stops and removes the service and its baits (administrator)
+//!   carbon-svc baits plan|check|remove-all
+//!
+//! Set CARBON_BAIT_ROOT to a folder to plant there as a pretend user, and
+//! CARBON_DATA_DIR to keep a development store apart from the real one.
 
 mod app;
+mod cli;
 mod ipc;
 mod logging;
 mod modules;
@@ -25,7 +30,8 @@ fn main() -> Result<()> {
         }
         Some("install") => service_host::install(),
         Some("uninstall") => service_host::uninstall(),
-        Some(other) => bail!("unknown command `{other}`; use console, install or uninstall"),
+        Some("baits") => cli::baits(std::env::args().nth(2).as_deref()),
+        Some(other) => bail!("unknown command `{other}`; use console, install, uninstall or baits"),
     }
 }
 

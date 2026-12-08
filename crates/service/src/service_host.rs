@@ -136,5 +136,6 @@ pub fn uninstall() -> Result<()> {
     }
     service.delete()?;
     println!("Carbon service removed.");
-    Ok(())
+    // After the service stopped, so nothing replants while we remove.
+    crate::cli::remove_all()
 }

@@ -12,6 +12,15 @@ path = "src/main.rs"
 [dependencies]
 carbon-proto = { workspace = true, features = ["io"] }
 anyhow.workspace = true
+base64 = "0.23.1"
+bip39 = "3.0.0"
+getrandom = "0.4.4"
+hex = "0.4.3"
+rusqlite = { version = "0.43.0", features = ["bundled", "serialize"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11.3"
+winreg = "0.56.0"
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

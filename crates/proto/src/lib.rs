@@ -10,11 +10,13 @@
 //! - client to service: [`ClientMessage`], e.g. `{"id":1,"request":{"type":"get_status"}}`
 //! - service to client: [`ServerMessage`], either a reply to a request id or an event.
 
+mod baits;
 mod framing;
 #[cfg(feature = "io")]
 pub mod io;
 mod status;
 
+pub use baits::{BaitCategory, BaitInfo, Placement, PlacementState};
 pub use framing::{FrameError, MAX_FRAME_BYTES, decode_frame, encode_frame};
 pub use status::{ModuleHealth, ModuleState, Protection, ServiceStatus};
 
@@ -39,6 +41,13 @@ pub enum Request {
     /// First message on every connection.
     Hello { client: String, protocol_version: u32 },
     GetStatus,
+    ListBaits,
+    /// Turns one catalog bait on (plant it) or off (remove what was planted).
+    SetBaitEnabled { id: String, enabled: bool },
+    /// Rewrites a bait's files, including ones something changed.
+    ReplantBait { id: String },
+    /// Runs the bait health check now instead of waiting for the next one.
+    CheckBaits,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -60,6 +69,7 @@ pub enum Outcome {
 pub enum Response {
     Hello { service_version: String, protocol_version: u32 },
     Status { status: ServiceStatus },
+    Baits { baits: Vec<BaitInfo> },
 }
 
 /// Pushed by the service without being asked, to every connected front end.
@@ -67,6 +77,7 @@ pub enum Response {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
     StatusChanged { status: ServiceStatus },
+    BaitsChanged { baits: Vec<BaitInfo> },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -76,6 +87,8 @@ pub enum ProtoError {
     VersionMismatch(String),
     /// The request was sent before `hello`.
     NotIntroduced(String),
+    /// The request names something that does not exist, e.g. an unknown bait id.
+    NotFound(String),
     Internal(String),
 }
 
@@ -84,6 +97,7 @@ impl std::fmt::Display for ProtoError {
         match self {
             ProtoError::VersionMismatch(m) => write!(f, "protocol version mismatch: {m}"),
             ProtoError::NotIntroduced(m) => write!(f, "hello expected first: {m}"),
+            ProtoError::NotFound(m) => write!(f, "not found: {m}"),
             ProtoError::Internal(m) => write!(f, "service error: {m}"),
         }
     }

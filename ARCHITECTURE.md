@@ -36,6 +36,29 @@ Implement `modules::Module` (id, name, start, health) in
 in every front end automatically. If it needs new requests or events, add them
 to `carbon-proto` and answer them in `crates/service/src/ipc.rs`.
 
+## Baits (`crates/service/src/modules/baits/`)
+
+- `system.rs` reads the PC: user profiles, Desktop and Documents (refused when
+  synced to the cloud), installed apps. An app counts as installed by its
+  uninstall entry or its executable, never by its data folder, since baits
+  create data folders and other bait tools plant fake ones.
+- `catalog.rs` lists every bait: when it fits, and what it writes.
+- `fake.rs` makes fresh random contents per PC, so baits cannot be fingerprinted.
+- `engine.rs` plants, checks and removes. It never overwrites a file it did
+  not write, and never deletes a file whose contents changed unless the user
+  replants.
+- `store.rs` records every planted file and its hash in `baits.json`.
+
+Try it without touching your profile:
+
+```
+set CARBON_BAIT_ROOT=C:\temp\sandbox
+set CARBON_DATA_DIR=C:\temp\sandbox-data
+carbon-svc baits plan          # where each bait would go, writes nothing
+carbon-svc baits check         # plant and check
+carbon-svc baits remove-all
+```
+
 ## Running it
 
 ```

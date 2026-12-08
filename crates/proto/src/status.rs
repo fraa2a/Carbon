@@ -43,6 +43,8 @@ pub struct ModuleHealth {
     /// Short human name, e.g. `Baits`.
     pub name: String,
     pub state: ModuleState,
+    /// One short line about what the module is doing, e.g. `19 baits armed`.
+    pub summary: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

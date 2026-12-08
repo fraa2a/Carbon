@@ -10,7 +10,8 @@ mod connection;
 use std::sync::Arc;
 
 pub use carbon_proto::{
-    ModuleHealth, ModuleState, Protection, ProtoError, Request, Response, ServiceStatus,
+    BaitCategory, BaitInfo, ModuleHealth, ModuleState, Placement, PlacementState, Protection,
+    ProtoError, Request, Response, ServiceStatus,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -22,6 +23,8 @@ pub struct AppState {
     /// and again after the connection is lost, so a UI never shows stale data
     /// as if it were live.
     pub status: Option<ServiceStatus>,
+    /// The bait catalog with where each one is planted. Same rule as `status`.
+    pub baits: Option<Vec<BaitInfo>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

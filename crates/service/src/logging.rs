@@ -27,7 +27,12 @@ pub fn to_file() -> std::io::Result<PathBuf> {
     Ok(path)
 }
 
+/// Where the service keeps its state. `CARBON_DATA_DIR` overrides it for
+/// development, so a console run does not touch the installed service's data.
 pub fn data_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("CARBON_DATA_DIR") {
+        return PathBuf::from(dir);
+    }
     let base = std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into());
     PathBuf::from(base).join("Carbon")
 }

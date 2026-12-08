@@ -1,11 +1,11 @@
-//! Builds the [`ServiceStatus`] snapshot and tells every front end when it
-//! changes.
+//! Builds the [`ServiceStatus`] snapshot and announces it on the event bus
+//! when it changes.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use carbon_proto::{ModuleHealth, ModuleState, Protection, ServiceStatus};
+use carbon_proto::{Event, ModuleHealth, ModuleState, Protection, ServiceStatus};
 use tokio::sync::broadcast;
 
 use crate::modules::Module;
@@ -21,23 +21,22 @@ struct Inner {
     start_failures: Mutex<HashMap<&'static str, String>>,
     started_at: u64,
     last_sent: Mutex<Option<ServiceStatus>>,
-    changes: broadcast::Sender<ServiceStatus>,
+    events: broadcast::Sender<Event>,
 }
 
 impl StatusHub {
-    pub fn new(modules: Vec<Arc<dyn Module>>) -> Self {
+    pub fn new(modules: Vec<Arc<dyn Module>>, events: broadcast::Sender<Event>) -> Self {
         let started_at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let (changes, _) = broadcast::channel(16);
         StatusHub {
             inner: Arc::new(Inner {
                 modules,
                 start_failures: Mutex::new(HashMap::new()),
                 started_at,
                 last_sent: Mutex::new(None),
-                changes,
+                events,
             }),
         }
     }
@@ -55,6 +54,7 @@ impl StatusHub {
                     Some(reason) => ModuleState::Failed { reason: reason.clone() },
                     None => module.health(),
                 },
+                summary: module.summary(),
             })
             .collect();
         ServiceStatus {
@@ -82,11 +82,7 @@ impl StatusHub {
         if last.as_ref() != Some(&snapshot) {
             *last = Some(snapshot.clone());
             // No subscribers is normal: no front end is open.
-            let _ = self.inner.changes.send(snapshot);
+            let _ = self.inner.events.send(Event::StatusChanged { status: snapshot });
         }
-    }
-
-    pub fn subscribe(&self) -> broadcast::Receiver<ServiceStatus> {
-        self.inner.changes.subscribe()
     }
 }

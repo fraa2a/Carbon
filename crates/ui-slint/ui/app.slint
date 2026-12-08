@@ -85,23 +85,115 @@ component ModuleLine inherits Rectangle {
     }
 }
 
+export struct BaitRow {
+    id: string,
+    title: string,
+    state: string,
+    location: string,
+    tone: int,
+    enabled: bool,
+    changed: bool,
+}
+
+component SmallButton inherits Rectangle {
+    in property <string> label;
+    callback clicked;
+    width: label-text.preferred-width + 24px;
+    height: 30px;
+    border-radius: 8px;
+    background: touch.has-hover ? Palette.line.brighter(0.4) : Palette.line;
+    animate background { duration: 120ms; }
+    label-text := Text {
+        text: root.label;
+        color: Palette.text;
+        font-size: 12px;
+        font-weight: 600;
+    }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+component BaitLine inherits Rectangle {
+    in property <BaitRow> item;
+    callback toggled;
+    callback replant;
+    height: 64px;
+    border-radius: 10px;
+    background: Palette.panel;
+    border-width: 1px;
+    border-color: Palette.line;
+
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 12px;
+        spacing: 12px;
+
+        Rectangle {
+            width: 8px;
+            Rectangle {
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                background: Palette.tone-color(root.item.tone);
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.item.title;
+                color: Palette.text;
+                font-size: 14px;
+                font-weight: 600;
+            }
+            Text {
+                text: root.item.location != "" ? root.item.location : root.item.state;
+                color: Palette.muted;
+                font-size: 12px;
+                overflow: elide;
+            }
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 6px;
+            if root.item.changed: SmallButton {
+                y: (parent.height - self.height) / 2;
+                label: "Replant";
+                clicked => { root.replant(); }
+            }
+            SmallButton {
+                y: (parent.height - self.height) / 2;
+                label: root.item.enabled ? "Remove" : "Add";
+                clicked => { root.toggled(); }
+            }
+        }
+    }
+}
+
 export component AppWindow inherits Window {
     in property <string> headline: "Connecting";
     in property <string> detail: "Reaching the Carbon service.";
     in property <int> tone: 0;
     in property <[ModuleRow]> modules;
+    in property <[BaitRow]> baits;
+    in property <string> baits-title: "Baits";
+
+    callback set-bait-enabled(string, bool);
+    callback replant-bait(string);
 
     title: "Carbon";
-    preferred-width: 960px;
-    preferred-height: 620px;
-    min-width: 520px;
-    min-height: 380px;
+    preferred-width: 1100px;
+    preferred-height: 720px;
+    min-width: 760px;
+    min-height: 480px;
     background: Palette.ink;
 
+    HorizontalLayout {
     VerticalLayout {
         padding: 48px;
         spacing: 28px;
         alignment: start;
+        width: 46%;
 
         HorizontalLayout {
             spacing: 20px;
@@ -131,5 +223,32 @@ export component AppWindow inherits Window {
             max-width: 560px;
             for row in root.modules: ModuleLine { item: row; }
         }
+    }
+
+    VerticalLayout {
+        padding-top: 48px;
+        padding-right: 32px;
+        padding-bottom: 24px;
+        spacing: 16px;
+
+        Text {
+            text: root.baits-title;
+            color: Palette.text;
+            font-size: 22px;
+            font-weight: 700;
+        }
+
+        Flickable {
+            content-height: list.preferred-height;
+            list := VerticalLayout {
+                spacing: 8px;
+                for bait in root.baits: BaitLine {
+                    item: bait;
+                    toggled => { root.set-bait-enabled(bait.id, !bait.enabled); }
+                    replant => { root.replant-bait(bait.id); }
+                }
+            }
+        }
+    }
     }
 }

@@ -14,8 +14,9 @@ pub async fn run(shutdown: impl Future<Output = ()>) -> anyhow::Result<()> {
     tracing::info!("Carbon service {} starting", env!("CARGO_PKG_VERSION"));
 
     let modules = modules::all();
-    let status = StatusHub::new(modules.clone());
-    let context = ModuleContext { status: status.clone() };
+    let (events, _) = tokio::sync::broadcast::channel(32);
+    let status = StatusHub::new(modules.clone(), events.clone());
+    let context = ModuleContext { status: status.clone(), events, modules: modules.clone().into() };
 
     for module in &modules {
         match module.start(context.clone()) {

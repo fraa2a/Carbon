@@ -69,7 +69,7 @@ fn create_instance(security: &PipeSecurity, first: bool) -> std::io::Result<Name
 async fn serve_client(pipe: NamedPipeServer, context: ModuleContext) {
     let (read_half, mut writer) = tokio::io::split(pipe);
     let mut reader = BufReader::new(read_half);
-    let mut changes = context.status.subscribe();
+    let mut events = context.events.subscribe();
     let mut introduced = false;
 
     loop {
@@ -77,7 +77,7 @@ async fn serve_client(pipe: NamedPipeServer, context: ModuleContext) {
             frame = read_frame::<ClientMessage, _>(&mut reader) => match frame {
                 Ok(Some(ClientMessage { id, request })) => ServerMessage::Reply {
                     id,
-                    outcome: answer(request, &mut introduced, &context),
+                    outcome: answer(request, &mut introduced, &context).await,
                 },
                 Ok(None) => break,
                 Err(e) => {
@@ -85,8 +85,8 @@ async fn serve_client(pipe: NamedPipeServer, context: ModuleContext) {
                     break;
                 }
             },
-            change = changes.recv(), if introduced => match change {
-                Ok(status) => ServerMessage::Event { event: Event::StatusChanged { status } },
+            event = events.recv(), if introduced => match event {
+                Ok(event) => ServerMessage::Event { event },
                 // Missed some updates: the latest snapshot covers them all.
                 Err(RecvError::Lagged(_)) => ServerMessage::Event {
                     event: Event::StatusChanged { status: context.status.snapshot() },
@@ -101,7 +101,7 @@ async fn serve_client(pipe: NamedPipeServer, context: ModuleContext) {
     }
 }
 
-fn answer(request: Request, introduced: &mut bool, context: &ModuleContext) -> Outcome {
+async fn answer(request: Request, introduced: &mut bool, context: &ModuleContext) -> Outcome {
     match request {
         Request::Hello { client, protocol_version } => {
             if protocol_version != PROTOCOL_VERSION {
@@ -120,6 +120,10 @@ fn answer(request: Request, introduced: &mut bool, context: &ModuleContext) -> O
             Outcome::Error(ProtoError::NotIntroduced("send hello before anything else".into()))
         }
         Request::GetStatus => Outcome::Ok(Response::Status { status: context.status.snapshot() }),
+        other => match context.modules.iter().find_map(|module| module.handle(&other)) {
+            Some(reply) => reply.await,
+            None => Outcome::Error(ProtoError::Internal(format!("nothing handles {other:?}"))),
+        },
     }
 }
 

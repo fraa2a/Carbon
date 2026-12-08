@@ -1,14 +1,22 @@
 //! Every feature of the service is a [`Module`]: baits, detection, response,
-//! NetShield. The app starts them in order, asks each for its health, and a
-//! module never reaches into another one directly.
+//! NetShield. The app starts them in order, asks each for its health, routes
+//! requests to whichever module answers them, and a module never reaches into
+//! another one directly.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
-use carbon_proto::ModuleState;
+use carbon_proto::{Event, ModuleState, Outcome, Request};
+use tokio::sync::broadcast;
 
 use crate::status::StatusHub;
 
+pub mod baits;
 pub mod link;
+
+/// The answer to a request, computed off the pipe's task.
+pub type Reply = Pin<Box<dyn Future<Output = Outcome> + Send>>;
 
 pub trait Module: Send + Sync {
     /// Stable machine id sent to front ends, e.g. `baits`.
@@ -23,15 +31,28 @@ pub trait Module: Send + Sync {
 
     /// Current health. Called often, so it must be cheap.
     fn health(&self) -> ModuleState;
+
+    /// One short line for the home screen. Called as often as `health`.
+    fn summary(&self) -> Option<String> {
+        None
+    }
+
+    /// Answers the requests this module owns; `None` for the rest.
+    fn handle(&self, _request: &Request) -> Option<Reply> {
+        None
+    }
 }
 
 /// What a module may use from the rest of the service.
 #[derive(Clone)]
 pub struct ModuleContext {
     pub status: StatusHub,
+    /// Everything pushed to front ends goes through here.
+    pub events: broadcast::Sender<Event>,
+    pub modules: Arc<[Arc<dyn Module>]>,
 }
 
 /// The modules this build ships, in start order.
 pub fn all() -> Vec<Arc<dyn Module>> {
-    vec![Arc::new(link::FrontEndLink::default())]
+    vec![Arc::new(link::FrontEndLink::default()), Arc::new(baits::Baits::default())]
 }

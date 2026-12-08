@@ -1,0 +1,165 @@
+//! The baits module: keeps fake credentials planted where thieves look.
+
+pub mod catalog;
+mod engine;
+mod fake;
+mod store;
+pub mod system;
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use carbon_proto::{BaitInfo, Event, ModuleState, Outcome, ProtoError, Request, Response};
+
+pub use engine::Engine;
+
+use super::{Module, ModuleContext, Reply};
+use crate::logging;
+
+/// How often baits are checked and replanted when nothing asks sooner.
+const CHECK_INTERVAL: Duration = Duration::from_secs(10 * 60);
+
+#[derive(Default)]
+pub struct Baits {
+    shared: Arc<Shared>,
+}
+
+#[derive(Default)]
+struct Shared {
+    engine: Mutex<Option<Engine>>,
+    view: Mutex<View>,
+    context: Mutex<Option<ModuleContext>>,
+}
+
+#[derive(Default, Clone)]
+struct View {
+    baits: Vec<BaitInfo>,
+    health: Option<ModuleState>,
+}
+
+pub fn store_path() -> std::path::PathBuf {
+    logging::data_dir().join("baits.json")
+}
+
+impl Module for Baits {
+    fn id(&self) -> &'static str {
+        "baits"
+    }
+
+    fn name(&self) -> &'static str {
+        "Baits"
+    }
+
+    fn start(&self, context: ModuleContext) -> anyhow::Result<()> {
+        *self.shared.engine.lock().expect("bait lock") = Some(Engine::load(store_path())?);
+        *self.shared.context.lock().expect("bait lock") = Some(context);
+
+        let shared = self.shared.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(CHECK_INTERVAL);
+            loop {
+                tick.tick().await;
+                Shared::check(shared.clone(), None).await;
+            }
+        });
+        Ok(())
+    }
+
+    fn health(&self) -> ModuleState {
+        let view = self.shared.view.lock().expect("bait lock");
+        view.health.clone().unwrap_or(ModuleState::Degraded { reason: "First check running".into() })
+    }
+
+    fn summary(&self) -> Option<String> {
+        let view = self.shared.view.lock().expect("bait lock");
+        let armed = view.baits.iter().flat_map(|b| &b.placements).filter(|p| p.state.is_armed()).count();
+        view.health.as_ref().map(|_| format!("{armed} armed"))
+    }
+
+    fn handle(&self, request: &Request) -> Option<Reply> {
+        let shared = self.shared.clone();
+        let reply: Reply = match request.clone() {
+            Request::ListBaits => Box::pin(async move {
+                let cached = shared.view.lock().expect("bait lock").baits.clone();
+                if cached.is_empty() {
+                    Shared::check(shared, None).await
+                } else {
+                    Outcome::Ok(Response::Baits { baits: cached })
+                }
+            }),
+            Request::CheckBaits => Box::pin(Shared::check(shared, None)),
+            Request::ReplantBait { id } => Box::pin(async move {
+                if catalog::find(&id).is_none() {
+                    return unknown(&id);
+                }
+                Shared::check(shared, Some(id)).await
+            }),
+            Request::SetBaitEnabled { id, enabled } => Box::pin(async move {
+                let known = shared
+                    .engine
+                    .lock()
+                    .expect("bait lock")
+                    .as_mut()
+                    .is_some_and(|engine| engine.set_enabled(&id, enabled));
+                if !known {
+                    return unknown(&id);
+                }
+                Shared::check(shared, None).await
+            }),
+            _ => return None,
+        };
+        Some(reply)
+    }
+}
+
+impl Shared {
+    /// Runs a health check on a blocking thread (it reads and writes files),
+    /// then tells every front end.
+    async fn check(shared: Arc<Shared>, replant: Option<String>) -> Outcome {
+        let worker = shared.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            let users = system::users()?;
+            let mut engine = worker.engine.lock().expect("bait lock");
+            let engine = engine.as_mut().ok_or_else(|| anyhow::anyhow!("baits are not started"))?;
+            Ok::<_, anyhow::Error>(engine.check(&users, replant.as_deref()))
+        })
+        .await;
+
+        let (outcome, health) = match result {
+            Ok(Ok(check)) => {
+                let health = match &check.save_error {
+                    Some(e) => ModuleState::Degraded { reason: format!("Cannot save what was planted: {e}") },
+                    None => ModuleState::Running,
+                };
+                (Outcome::Ok(Response::Baits { baits: check.baits }), health)
+            }
+            Ok(Err(e)) => {
+                tracing::error!("bait check failed: {e:#}");
+                (Outcome::Error(ProtoError::Internal(format!("{e:#}"))), ModuleState::Failed { reason: format!("{e:#}") })
+            }
+            Err(e) => {
+                tracing::error!("bait check crashed: {e}");
+                (Outcome::Error(ProtoError::Internal(e.to_string())), ModuleState::Failed { reason: "The bait check crashed".into() })
+            }
+        };
+
+        {
+            let mut view = shared.view.lock().expect("bait lock");
+            if let Outcome::Ok(Response::Baits { baits }) = &outcome {
+                view.baits = baits.clone();
+            }
+            view.health = Some(health);
+        }
+        if let Some(context) = shared.context.lock().expect("bait lock").clone() {
+            if let Outcome::Ok(Response::Baits { baits }) = &outcome {
+                let _ = context.events.send(Event::BaitsChanged { baits: baits.clone() });
+            }
+            context.status.publish_if_changed();
+        }
+        outcome
+    }
+}
+
+fn unknown(id: &str) -> Outcome {
+    Outcome::Error(ProtoError::NotFound(format!("no bait called `{id}`")))
+}

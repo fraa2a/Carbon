@@ -49,7 +49,7 @@ pub(crate) async fn run(
     on_change: OnChange,
 ) {
     let mut cell = StateCell {
-        state: AppState { connection: Connection::Connecting, status: None },
+        state: AppState { connection: Connection::Connecting, status: None, baits: None },
         on_change,
     };
     (cell.on_change)(&cell.state);
@@ -66,6 +66,7 @@ pub(crate) async fn run(
         cell.update(|s| {
             s.connection = Connection::Unavailable { reason };
             s.status = None;
+            s.baits = None;
         });
         if !wait_before_retry(&mut inbox).await {
             return;
@@ -121,6 +122,7 @@ async fn session(
     let opening = [
         Request::Hello { client: client_name.to_owned(), protocol_version: PROTOCOL_VERSION },
         Request::GetStatus,
+        Request::ListBaits,
     ];
     for request in opening {
         let id = next_id;
@@ -180,6 +182,10 @@ fn handle_message(
                     let status = status.clone();
                     cell.update(|s| s.status = Some(status));
                 }
+                Ok(Response::Baits { baits }) => {
+                    let baits = baits.clone();
+                    cell.update(|s| s.baits = Some(baits));
+                }
                 Err(error) if id == 1 => return Err(error.to_string()),
                 Err(_) => {}
             }
@@ -189,6 +195,9 @@ fn handle_message(
         }
         ServerMessage::Event { event: Event::StatusChanged { status } } => {
             cell.update(|s| s.status = Some(status));
+        }
+        ServerMessage::Event { event: Event::BaitsChanged { baits } } => {
+            cell.update(|s| s.baits = Some(baits));
         }
     }
     Ok(())
