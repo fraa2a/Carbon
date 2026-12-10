@@ -2,7 +2,7 @@
 //!
 //! The crate knows nothing about any UI toolkit. A front end calls [`start`]
 //! with a callback, draws whatever [`AppState`] it receives, and sends actions
-//! through the returned [`ClientHandle`]. Swapping Slint for a webview means
+//! through the returned [`ClientHandle`]. Swapping the webview for another toolkit means
 //! writing a new callback, not touching this crate or the service.
 
 mod connection;

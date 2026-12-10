@@ -4,6 +4,8 @@ Install
   Right-click install.ps1 > Run with PowerShell, and allow the administrator
   prompt. Carbon is copied to C:\Program Files\Carbon, its service starts,
   and the app opens. Running it again updates the install.
+  The window needs the Microsoft Edge WebView2 runtime, which Windows 11
+  and up-to-date Windows 10 already have.
 
 What to try
   - Home: protection status at a glance.

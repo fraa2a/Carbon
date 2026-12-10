@@ -6,7 +6,7 @@ Carbon is split so that any layer can be replaced without touching the others.
 crates/proto      the contract: JSON messages over \\.\pipe\carbon (no UI, no OS code)
 crates/service    carbon-svc, the Windows service; every feature is a Module
 crates/client     connects any front end to the service, keeps an AppState current
-crates/ui-slint   carbon.exe, draws AppState with Slint; nothing else lives here
+crates/ui-tauri   carbon.exe, a Tauri 2 window that draws AppState as a web page; nothing else lives here
 ```
 
 ## The rule that keeps it modular
@@ -15,19 +15,36 @@ The service never knows which front end is connected, and a front end only
 sees `carbon-proto` types through `carbon-client`. All logic lives in the
 service; a front end only draws state and sends requests.
 
-## Replacing Slint
+## Replacing the front end
 
 A new front end (webview, CLI, tray) needs one of:
 
 - **Rust host**: depend on `carbon-client`, call `carbon_client::start` with a
   callback that draws `AppState`, send actions with `ClientHandle::request`.
   For a webview, the callback serializes the state to JS and JS calls
-  `request` through the host. `crates/ui-slint/src/main.rs` is the example.
+  `request` through the host. `crates/ui-tauri/src/main.rs` does exactly this.
 - **Any language**: open `\\.\pipe\carbon` and speak the JSON in
   `crates/proto/src/lib.rs`, one object per line, `hello` first. A
   PowerShell client works the same way.
 
-Then delete `crates/ui-slint`. Nothing else changes.
+Then delete `crates/ui-tauri`. Nothing else changes.
+
+## The window (`crates/ui-tauri`)
+
+- `src/view.rs` turns `AppState` into the words and tones on screen and
+  serializes them. All wording lives here, not in the page.
+- `src/main.rs` emits that as the `screen` event on every change and every
+  15 seconds (for "3 minutes ago"), and exposes the commands `screen`,
+  `send` (any carbon-proto request but `hello`), `settings`,
+  `set_start_with_windows` and `open_logs`.
+- `web/` is the page: plain ES modules with Preact and htm vendored in
+  `web/vendor`, so `cargo build` is the whole build, no Node needed.
+  `capabilities/main.json` lists what the page may call.
+- To inspect the page, start the app with
+  `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333` and
+  open `http://127.0.0.1:9333` in Edge or Chrome.
+- Needs the WebView2 runtime, which ships with Windows 11 and current
+  Windows 10.
 
 ## Adding a feature to the service
 
@@ -93,7 +110,7 @@ through `ModuleContext::dns_names`) and sends the list only when it changed.
 (`src/system/firewall.rs`), recorded in `apps.json`; uninstalling lifts them.
 UDP traffic is not listed yet.
 
-## The app shell (`crates/ui-slint/src/shell.rs`)
+## The app shell (`crates/ui-tauri/src/shell.rs`)
 
 Tray icon (coloured after the home screen's state), one window per user (a
 second launch shows the first window), and the sign-in entry
