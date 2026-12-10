@@ -49,6 +49,9 @@ pub struct Screen {
     pub modules: Vec<ModuleLine>,
     pub round: Option<Round>,
     pub alert: Option<Alert>,
+    /// The thief catcher is running, so every bait open is caught the
+    /// moment it happens. Never shown as on when it is not.
+    pub watching: bool,
     pub armed: usize,
     pub baits: Option<Vec<BaitLine>>,
     /// The newest program waiting for the user's decision.
@@ -225,6 +228,10 @@ impl Screen {
         let catch_alert = catches.and_then(|c| c.iter().find(|c| c.state == CatchState::Waiting)).map(catch_alert);
         let history = catches.map(|c| c.iter().map(|c| catch_line(c, now)).collect());
         let round = baits.map(|b| round(b, state.baits_checked_at, now));
+        let watching = state.connection == Connection::Connected
+            && state.status.as_ref().is_some_and(|status| {
+                status.modules.iter().any(|m| m.id == "guard" && m.state == ModuleState::Running)
+            });
 
         let (headline, detail, tone, service, service_tone, modules) = match (&state.connection, &state.status) {
             (Connection::Unavailable { reason }, _) => (
@@ -249,7 +256,7 @@ impl Screen {
                     None => "Getting the baits ready.".to_owned(),
                     Some(_) if armed == 0 => "No baits are in place yet.".to_owned(),
                     Some(_) => format!(
-                        "{} fake {} in place where thieves look. Carbon checks on them every 10 minutes.",
+                        "{} fake {} in place where thieves look. Carbon watches them all the time and stops any program that opens one, the moment it does.",
                         armed,
                         if armed == 1 { "file is" } else { "files are" }
                     ),
@@ -282,6 +289,7 @@ impl Screen {
             modules,
             round,
             alert,
+            watching,
             armed,
             baits: lines,
             catch_alert,

@@ -276,7 +276,6 @@ button {
   border-top: 1px solid var(--jet-800);
   border-left: 1px solid var(--jet-800);
   scrollbar-gutter: stable;
-  scrollbar-color: var(--jet-700) transparent;
   user-select: text;
 }
 
@@ -543,36 +542,62 @@ button {
 }
 .hero p { margin-top: 6px; color: var(--jet-300); max-width: 60ch; }
 
+.live-line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 2px 20px 16px;
+  font-weight: 600;
+}
+.live-line.on { color: var(--good); }
+.live-line.off { color: var(--warn); }
+.live {
+  position: relative;
+  width: 10px;
+  height: 10px;
+  flex: none;
+  border-radius: 50%;
+  background: currentColor;
+}
+.live-line.on .live::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: currentColor;
+  animation: ripple 2s var(--ease-out) infinite;
+}
+@keyframes ripple {
+  from { opacity: 0.6; transform: scale(1); }
+  to { opacity: 0; transform: scale(2.6); }
+}
+
 .check-line {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 4px 20px 16px;
-  color: var(--jet-200);
+  padding: 12px 20px;
+  border-top: 1px solid var(--jet-800);
+  color: var(--jet-400);
   font-size: 13px;
 }
-.check-line > .icon { color: var(--jet-300); }
-.check-line > span { white-space: nowrap; }
+.check-line > .icon { color: var(--jet-500); }
+.check-text { flex: 1; min-width: 0; }
 
-.meter,
 .share {
   position: relative;
-  flex: 1;
-  height: 4px;
-  min-width: 60px;
-  border-radius: 2px;
+  height: 6px;
+  border-radius: 3px;
   background: var(--jet-800);
   overflow: hidden;
 }
-.meter > span,
 .share > span {
   position: absolute;
   inset: 0;
-  background: var(--jet-500);
   transform-origin: left;
+  background: var(--accent);
   transition: transform 600ms var(--ease-out);
 }
-.share > span { background: var(--accent); }
 
 .stations {
   list-style: none;
@@ -621,7 +646,6 @@ button {
   font-variant-numeric: tabular-nums;
 }
 .sieve-figures span { color: var(--jet-400); font-size: 13px; }
-.share { flex: none; height: 6px; border-radius: 3px; }
 
 .choices { display: grid; }
 .choice {
@@ -738,3 +762,15 @@ button {
     transition: none !important;
   }
 }
+
+/* ------------------------------------------------------------ scrollbar */
+
+.content::-webkit-scrollbar { width: 12px; }
+.content::-webkit-scrollbar-track { background: transparent; }
+.content::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: 6px;
+  background: var(--jet-700) padding-box;
+}
+.content::-webkit-scrollbar-thumb:hover { background: var(--jet-600) padding-box; }
+.content::-webkit-scrollbar-button { display: none; height: 0; }

@@ -207,7 +207,7 @@ function Home({ screen }) {
       </div>
     </section>
 
-    ${screen.round && html`<${BaitCheck} round=${screen.round} />`}
+    ${screen.round && html`<${BaitCheck} round=${screen.round} watching=${screen.watching} />`}
 
     ${screen.modules.length > 0 &&
     html`<${Panel} title="What is running">
@@ -224,18 +224,25 @@ function Home({ screen }) {
   `;
 }
 
-function BaitCheck({ round }) {
+function BaitCheck({ round, watching }) {
   const minutes = Math.max(1, Math.round((1 - round.elapsed) * 10));
   return html`<${Panel}
-    title="Bait check"
-    note="Every 10 minutes Carbon makes sure no bait was opened, changed or deleted. Opening one is caught at once; this check finds the quieter changes."
+    title="Watching all the time"
+    note="Windows tells Carbon about every file a program opens, the moment it opens it. A program that opens a bait is frozen and cut off from the internet a split second later."
   >
+    <div class=${`live-line ${watching ? 'on' : 'off'}`}>
+      <span class="live" aria-hidden="true"></span>
+      <span>
+        ${watching
+          ? 'Watching every bait now'
+          : 'Not watching right now: the thief catcher is not running. See What is running below.'}
+      </span>
+    </div>
     <div class="check-line">
       <${Icon} name="refresh" size=${18} />
-      <span>${round.when} · next one in ${minutes} min</span>
-      <div class="meter" role="img" aria-label=${`${minutes} minutes to the next check`}>
-        <span style=${{ transform: `scaleX(${round.elapsed})` }}></span>
-      </div>
+      <span class="check-text">
+        Extra check that the baits are still whole: ${round.when.toLowerCase()} · next one in ${minutes} min
+      </span>
       <${Button} label="Check now" onClick=${() => send({ type: 'check_baits' })} />
     </div>
     ${round.stations.length > 0 &&
