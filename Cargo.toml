@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/proto", "crates/client", "crates/service", "crates/ui-slint"]
+members = ["crates/proto", "crates/client", "crates/service", "crates/ui-tauri"]
 
 [workspace.package]
 version = "0.1.0"
@@ -20,8 +20,8 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 windows-service = "0.8.1"
 windows = "0.101.0"
-slint = { version = "1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-skia", "renderer-software", "unstable-winit-030"] }
-slint-build = "1.19.1"
+tauri = { version = "2.13.0", features = ["tray-icon", "custom-protocol"] }
+tauri-build = { version = "2.8.0", features = [] }
 
 [profile.release]
 lto = "thin"

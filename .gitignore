@@ -1,3 +1,4 @@
 /target
 *.log
 /dist
+/crates/ui-tauri/gen

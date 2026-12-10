@@ -1,5 +1,8 @@
-//! Turns [`AppState`] into what the screen says. Plain data, no Slint types,
-//! so the wording can be checked without opening a window.
+//! Turns [`AppState`] into what the screen says. Plain data, serialized as
+//! JSON for the webview, so the wording lives in one place and can be checked
+//! without opening a window.
+
+use serde::Serialize;
 
 use carbon_client::{
     AppInfo, AppState, BaitCategory, BaitInfo, BlockedSite, CatchInfo, CatchState, Connection, ModuleState, PlacementState,
@@ -10,8 +13,10 @@ use carbon_client::{
 /// `CHECK_INTERVAL`; only used to draw the round to scale.
 const CHECK_INTERVAL_SECS: u64 = 10 * 60;
 
-/// Matches the `tone` values in `ui/app.slint`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Sent as `"neutral"`, `"good"`, `"warn"` or `"bad"`; the web page
+/// colours by these names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Tone {
     Neutral = 0,
     Good = 1,
@@ -19,8 +24,9 @@ pub enum Tone {
     Bad = 3,
 }
 
-/// Matches the `mark` values in `ui/app.slint`: how a station is drawn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// How a bait is drawn on the bait check, sent in lowercase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Mark {
     /// Filled square.
     Armed = 0,
@@ -32,6 +38,7 @@ pub enum Mark {
     Off = 3,
 }
 
+#[derive(Debug, Clone, Serialize)]
 pub struct Screen {
     pub headline: String,
     pub detail: String,
@@ -53,6 +60,7 @@ pub struct Screen {
 }
 
 /// One program on the apps page.
+#[derive(Debug, Clone, Serialize)]
 pub struct AppLine {
     pub path: String,
     pub name: String,
@@ -67,6 +75,7 @@ pub struct AppLine {
 }
 
 /// The site blocker page.
+#[derive(Debug, Clone, Serialize)]
 pub struct ShieldView {
     pub on: bool,
     /// One sentence on what it is doing, or what is wrong.
@@ -83,6 +92,7 @@ pub struct ShieldView {
     pub resolvers: Vec<ResolverLine>,
 }
 
+#[derive(Debug, Clone, Serialize)]
 pub struct ListLine {
     pub id: String,
     pub title: String,
@@ -92,12 +102,14 @@ pub struct ListLine {
     pub enabled: bool,
 }
 
+#[derive(Debug, Clone, Serialize)]
 pub struct BlockedLine {
     pub domain: String,
     /// `Ads and trackers · 12 times today · 2 minutes ago`.
     pub detail: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
 pub struct ResolverLine {
     pub id: String,
     pub title: String,
@@ -105,12 +117,14 @@ pub struct ResolverLine {
     pub chosen: bool,
 }
 
+#[derive(Debug, Clone, Serialize)]
 pub struct CatchAlert {
     pub id: u64,
     pub title: String,
     pub detail: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
 pub struct CatchLine {
     pub id: u64,
     pub process: String,
@@ -126,6 +140,7 @@ pub struct CatchLine {
 }
 
 /// The bait check drawn as a watchman's round.
+#[derive(Debug, Clone, Serialize)]
 pub struct Round {
     pub stations: Vec<StationGroup>,
     /// `Checked 3 minutes ago` or `First check running`.
@@ -134,6 +149,7 @@ pub struct Round {
     pub elapsed: f32,
 }
 
+#[derive(Debug, Clone, Serialize)]
 pub struct StationGroup {
     pub label: String,
     /// `3 of 4`.
@@ -142,12 +158,14 @@ pub struct StationGroup {
 }
 
 /// A bait something rewrote. Stays on screen until the user replants it.
+#[derive(Debug, Clone, Serialize)]
 pub struct Alert {
     pub bait_id: String,
     pub title: String,
     pub detail: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
 pub struct BaitLine {
     pub id: String,
     /// The kind heading, set only on the first bait of each kind.
@@ -163,6 +181,7 @@ pub struct BaitLine {
     pub warning: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
 pub struct ModuleLine {
     pub name: String,
     pub state: String,
