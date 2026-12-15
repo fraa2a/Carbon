@@ -4,7 +4,7 @@
 
 ## Platform
 
-web
+desktop
 
 Windows desktop app: a Tauri 2 window (WebView2) with its own frame and top
 bar, not a website. The UI stays swappable (see ARCHITECTURE.md).
@@ -19,8 +19,7 @@ and occasionally to adjust baits or network blocking.
 ## Product Purpose
 
 A free protection app combining two things: bait files (fake wallets,
-sessions, password lists) planted where nothing legitimate ever reads them, so
-whatever opens them is caught, frozen and cut off from the internet; and a
+sessions, password lists) that flag unexpected access for review; and a
 per-app network filter with blocklists in the spirit of Portmaster. Success:
 the user feels protected at a glance and understands any catch in plain words.
 
@@ -28,8 +27,7 @@ the user feels protected at a glance and understands any catch in plain words.
 
 Catches stealers by behaviour, not signatures: baits are chosen per PC from
 the apps the user does not have, so any program touching them is suspect.
-Free, open source (GPL-3.0). The window uses about 180 MB of private memory
-with WebView2 included; a 10 MB executable.
+Free, open source (GPL-3.0-or-later). Resource usage must be measured on each release candidate.
 
 ## Operating Context
 
@@ -39,10 +37,13 @@ trust it or remove it); managing baits; managing network blocks.
 
 ## Capabilities and Constraints
 
-- Built: service, baits (23 kinds, planted per PC), live status over a pipe.
-- Planned: detection and response (freeze, cut internet, quarantine), history,
-  trusted programs, NetShield (DNS blocklists, per-app rules), settings.
-- Tauri 2.13 with WebView2 (GPU accelerated); Preact and htm, no build step.
+- Implemented: bait monitoring, Guard decisions, quarantine, DNS filtering,
+  app network rules, service health, history and desktop settings.
+- Standard interactive sessions get redacted health. Service controls and
+  private activity require administrator access. The service runs independently.
+- Windows x64, Tauri 2 and WebView2. React 19, shadcn/ui (Radix), Vite,
+  local assets and bottom-right react-hot-toast feedback. See ARCHITECTURE.md.
+- Test builds only; no claim of detection efficacy or stable release readiness.
 - UI language: English.
 
 ## Brand Commitments

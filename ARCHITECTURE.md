@@ -32,17 +32,23 @@ Then delete `crates/ui-tauri`. Nothing else changes.
 ## The window (`crates/ui-tauri`)
 
 - `src/view.rs` turns `AppState` into the words and tones on screen and
-  serializes them. All wording lives here, not in the page.
+  serializes them. Domain wording lives here; controls and navigation are localized in the page.
 - `src/main.rs` emits that as the `screen` event on every change and every
   15 seconds (for "3 minutes ago"), and exposes the commands `screen`,
   `send` (any carbon-proto request but `hello`), `settings`,
   `set_start_with_windows` and `open_logs`.
-- `web/` is the page: plain ES modules with Preact and htm vendored in
-  `web/vendor`, so `cargo build` is the whole build, no Node needed.
-  `capabilities/main.json` lists what the page may call.
-- To inspect the page, start the app with
-  `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333` and
-  open `http://127.0.0.1:9333` in Edge or Chrome.
+- `web/` is a React + TypeScript frontend. Vite compiles local assets to
+  `web/dist`, the only directory embedded by Tauri. The six Radix-based
+  shadcn/ui components in `src/components/ui` are adapted from the official
+  new-york-v4 registry (see SHADCN-LICENSE.txt). Hot toast uses bottom-right
+  placement. Inline styles are for the components; scripts remain local.
+- The host serializes initial state, timer snapshots and live state under one
+  lock. The page subscribes before asking for the initial snapshot and never
+  accepts an older revision.
+- Protocol 2 uses separate local endpoints: access to the management endpoint
+  is checked by Windows for SYSTEM/administrators. The interactive status
+  endpoint dispatches only hello and redacted health and filters its events.
+  Connections resynchronize on lag. Upgrade the app and service together.
 - Needs the WebView2 runtime, which ships with Windows 11 and current
   Windows 10.
 
@@ -119,19 +125,33 @@ window up.
 
 ## Test package (`installer/`)
 
-`package.ps1` builds in release mode and writes `dist\Carbon-<version>.zip`
-with both programs, `install.ps1`, `uninstall.ps1` and a README. The install
-copies to Program Files, locks `%ProgramData%\Carbon` to SYSTEM and
-administrators (users can read), registers the service and opens the app.
+Run `installer/package.ps1` in a clean Windows x64 checkout to build a
+versioned test archive. It includes a git revision, checksums and licensing
+records. Test packages are not for public release. The optional
+`-RequireSigned` check requires previously signed scripts and binaries and is
+not itself a signing process. Verify the publisher separately. The installer
+stages upgrades next to the install directory and checks private storage ACLs.
+See `installer/README.txt` for operating and recovery limits.
 
-## Running it
+## Building and checking
 
+In PowerShell with Node 24, Rust 1.98.1 and the Windows SDK installed:
+
+```powershell
+Push-Location crates/ui-tauri/web
+npm ci --ignore-scripts
+npm run build
+npx --no-install playwright install chromium
+npm test
+Pop-Location
+cargo test --workspace --locked
+cargo build --workspace --locked
 ```
-cargo build --workspace
-target\debug\carbon-svc.exe console     # service in this terminal
-target\debug\carbon.exe                 # the app
-target\debug\carbon-svc.exe install     # as a real service (administrator)
-```
+
+The browser tests use only a simulated local bridge. They do not operate the
+Windows service. CI does not install, publish or deploy the service. Before a
+stable release, verify startup, updates and rollback, role separation, adapter
+changes, decision recovery and repeated removal in an isolated Windows VM.
 
 Logs: the terminal in console mode, `%ProgramData%\Carbon\logs\service.log`
 as a service. `CARBON_LOG=debug` for more detail.

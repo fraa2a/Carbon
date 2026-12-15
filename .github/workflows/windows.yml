@@ -1,0 +1,50 @@
+name: Windows checks
+on:
+  pull_request:
+  push:
+    branches: [ui-tauri]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: carbon-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '24'
+      - name: Validate PowerShell syntax without installing Carbon
+        shell: pwsh
+        run: |
+          Get-ChildItem installer/*.ps1 | ForEach-Object {
+            $tokens = $null; $errors = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$tokens,[ref]$errors)
+            if ($errors) { throw ($errors | Out-String) }
+          }
+      - name: Build desktop assets
+        working-directory: crates/ui-tauri/web
+        run: |
+          npm ci --ignore-scripts --no-fund --no-audit
+          if ($LASTEXITCODE) { exit 1 }
+          npm run build
+      - name: Browser regressions (mock IPC only)
+        working-directory: crates/ui-tauri/web
+        run: |
+          npx --no-install playwright install chromium
+          if ($LASTEXITCODE) { exit 1 }
+          npm test
+      - name: Compile workspace and run unit tests
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal
+          if ($LASTEXITCODE) { exit 1 }
+          cargo +1.98.1 test --workspace --locked
