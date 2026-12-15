@@ -28,6 +28,7 @@ pub struct Baits {
 #[derive(Default)]
 struct Shared {
     engine: Mutex<Option<Engine>>,
+    checks: tokio::sync::Mutex<()>,
     view: Mutex<View>,
     context: Mutex<Option<ModuleContext>>,
 }
@@ -62,7 +63,7 @@ impl Module for Baits {
             let mut tick = tokio::time::interval(CHECK_INTERVAL);
             loop {
                 tick.tick().await;
-                Shared::check(shared.clone(), None).await;
+                Shared::check(shared.clone(), None, None).await;
             }
         });
         Ok(())
@@ -85,29 +86,21 @@ impl Module for Baits {
             Request::ListBaits => Box::pin(async move {
                 let view = shared.view.lock().expect("bait lock").clone();
                 if view.baits.is_empty() {
-                    Shared::check(shared, None).await
+                    Shared::check(shared, None, None).await
                 } else {
                     Outcome::Ok(Response::Baits { baits: view.baits, checked_at: view.checked_at })
                 }
             }),
-            Request::CheckBaits => Box::pin(Shared::check(shared, None)),
+            Request::CheckBaits => Box::pin(Shared::check(shared, None, None)),
             Request::ReplantBait { id } => Box::pin(async move {
                 if catalog::find(&id).is_none() {
                     return unknown(&id);
                 }
-                Shared::check(shared, Some(id)).await
+                Shared::check(shared, Some(id), None).await
             }),
             Request::SetBaitEnabled { id, enabled } => Box::pin(async move {
-                let known = shared
-                    .engine
-                    .lock()
-                    .expect("bait lock")
-                    .as_mut()
-                    .is_some_and(|engine| engine.set_enabled(&id, enabled));
-                if !known {
-                    return unknown(&id);
-                }
-                Shared::check(shared, None).await
+                if catalog::find(&id).is_none() { return unknown(&id); }
+                Shared::check(shared, None, Some((id, enabled))).await
             }),
             _ => return None,
         };
@@ -118,24 +111,34 @@ impl Module for Baits {
 impl Shared {
     /// Runs a health check on a blocking thread (it reads and writes files),
     /// then tells every front end.
-    async fn check(shared: Arc<Shared>, replant: Option<String>) -> Outcome {
+    async fn check(shared: Arc<Shared>, replant: Option<String>, toggle: Option<(String, bool)>) -> Outcome {
+        let _refresh = shared.checks.lock().await;
         let worker = shared.clone();
         let result = tokio::task::spawn_blocking(move || {
             let users = system::users()?;
             let mut engine = worker.engine.lock().expect("bait lock");
             let engine = engine.as_mut().ok_or_else(|| anyhow::anyhow!("baits are not started"))?;
+            if let Some((id,enabled)) = toggle {
+                anyhow::ensure!(engine.set_enabled(&id,enabled), "Unknown bait");
+            }
             let check = engine.check(&users, replant.as_deref());
             Ok::<_, anyhow::Error>((check, engine.planted_files()))
         })
         .await;
 
+        let mut save_error = None;
         let (outcome, health) = match result {
             Ok(Ok((check, files))) => {
                 if let Some(context) = shared.context.lock().expect("bait lock").as_ref() {
                     context.bait_index.replace(files);
                 }
+                save_error = check.save_error.as_ref().map(|e| format!("Cannot save what was planted: {e}"));
                 let health = match &check.save_error {
                     Some(e) => ModuleState::Degraded { reason: format!("Cannot save what was planted: {e}") },
+                    None if check.baits.iter().any(|b| b.placements.iter().any(|p| p.state == carbon_proto::PlacementState::Changed)) =>
+                        ModuleState::Degraded { reason: "A bait has changed. Check its location before replanting.".into() },
+                    None if !check.baits.iter().any(|b| b.placements.iter().any(|p| p.state.is_armed())) =>
+                        ModuleState::Degraded { reason: "No baits in place".into() },
                     None => ModuleState::Running,
                 };
                 (Outcome::Ok(Response::Baits { baits: check.baits, checked_at: Some(unix_now()) }), health)
@@ -163,6 +166,9 @@ impl Shared {
                 let _ = context.events.send(Event::BaitsChanged { baits: baits.clone(), checked_at: *checked_at });
             }
             context.status.publish_if_changed();
+        }
+        if let Some(reason) = save_error {
+            return Outcome::Error(ProtoError::Internal(reason));
         }
         outcome
     }

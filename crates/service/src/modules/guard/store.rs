@@ -22,6 +22,12 @@ pub struct Record {
     pub info: CatchInfo,
     /// Process start time, so a reused process id is never acted on.
     pub started: u64,
+    /// Intent is not proof of ownership. Never resume from an ambiguous
+    /// checkpoint automatically.
+    #[serde(default)]
+    pub suspension_pending: bool,
+    #[serde(default)]
+    pub decision_pending: Option<carbon_proto::CatchAction>,
     /// One of Windows' own programs: never quarantined or blocked.
     pub windows_host: bool,
     #[serde(default)]
@@ -56,14 +62,19 @@ impl CatchStore {
             std::fs::create_dir_all(dir)?;
         }
         let temp = path.with_extension("json.tmp");
-        std::fs::write(&temp, serde_json::to_vec_pretty(self)?)?;
+        let file = std::fs::File::create(&temp)?;
+        serde_json::to_writer(&file, self)?;
+        file.sync_all()?;
+        drop(file);
         std::fs::rename(&temp, path).with_context(|| format!("cannot write {}", path.display()))
     }
 
     pub fn is_trusted(&self, path: &Path, sha256: Option<&str>) -> bool {
-        self.trusted.iter().any(|t| {
-            t.path.as_os_str().eq_ignore_ascii_case(path.as_os_str()) && t.sha256.as_deref() == sha256
-        })
+        sha256.is_some()
+            && self
+                .trusted
+                .iter()
+                .any(|t| t.path.as_os_str().eq_ignore_ascii_case(path.as_os_str()) && t.sha256.as_deref() == sha256)
     }
 
     pub fn find_mut(&mut self, id: u64) -> Option<&mut Record> {

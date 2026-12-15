@@ -35,6 +35,9 @@ pub trait Module: Send + Sync {
     /// Current health. Called often, so it must be cheap.
     fn health(&self) -> ModuleState;
 
+    /// Only a boolean, never identifiers or private event bodies.
+    fn review_needed(&self) -> bool { false }
+
     /// One short line for the home screen. Called as often as `health`.
     fn summary(&self) -> Option<String> {
         None
@@ -54,6 +57,7 @@ pub trait Module: Send + Sync {
 #[derive(Clone)]
 pub struct ModuleContext {
     pub status: StatusHub,
+    pub stopping: Arc<std::sync::atomic::AtomicBool>,
     /// Everything pushed to front ends goes through here.
     pub events: broadcast::Sender<Event>,
     pub modules: Arc<[Arc<dyn Module>]>,
@@ -66,10 +70,10 @@ pub struct ModuleContext {
 /// The modules this build ships, in start order.
 pub fn all() -> Vec<Arc<dyn Module>> {
     vec![
-        Arc::new(link::FrontEndLink::default()),
         Arc::new(baits::Baits::default()),
         Arc::new(guard::Guard::default()),
         Arc::new(shield::Shield::default()),
         Arc::new(apps::Apps::default()),
+        Arc::new(link::FrontEndLink::default()),
     ]
 }

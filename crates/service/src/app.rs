@@ -13,11 +13,13 @@ const HEALTH_INTERVAL: Duration = Duration::from_secs(5);
 pub async fn run(shutdown: impl Future<Output = ()>) -> anyhow::Result<()> {
     tracing::info!("Carbon service {} starting", env!("CARGO_PKG_VERSION"));
 
+    let _writer = crate::logging::claim_writer()?;
     let modules = modules::all();
     let (events, _) = tokio::sync::broadcast::channel(32);
     let status = StatusHub::new(modules.clone(), events.clone());
     let context = ModuleContext {
         status: status.clone(),
+        stopping: Default::default(),
         events,
         modules: modules.clone().into(),
         bait_index: Default::default(),
@@ -45,6 +47,7 @@ pub async fn run(shutdown: impl Future<Output = ()>) -> anyhow::Result<()> {
     });
 
     shutdown.await;
+    context.stopping.store(true, std::sync::atomic::Ordering::Release);
     tracing::info!("Carbon service stopping");
     for module in modules.iter().rev() {
         module.stop();

@@ -3,7 +3,8 @@
   "productName": "Carbon",
   "identifier": "app.carbon.desktop",
   "build": {
-    "frontendDist": "web"
+    "frontendDist": "web/dist",
+    "beforeBuildCommand": "npm --prefix web run build"
   },
   "app": {
     "withGlobalTauri": true,
@@ -19,12 +20,12 @@
         "visible": false,
         "decorations": false,
         "shadow": true,
-        "backgroundColor": "#0A0A0A",
+        "backgroundColor": "#1E1E1E",
         "theme": "Dark"
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src ipc: http://ipc.localhost"
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost"
     }
   },
   "bundle": {

@@ -335,6 +335,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "windows 0.101.0",
+ "windows-service",
  "winreg",
 ]
 

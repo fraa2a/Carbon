@@ -60,7 +60,7 @@ pub fn connected() -> anyhow::Result<Vec<Adapter>> {
         };
         match status {
             0 => return Ok(read_adapters(buffer.as_ptr().cast())),
-            111 => continue, // ERROR_BUFFER_OVERFLOW: `size` now holds what is needed.
+            111 => continue,              // ERROR_BUFFER_OVERFLOW: `size` now holds what is needed.
             232 => return Ok(Vec::new()), // ERROR_NO_DATA: no adapters at all.
             other => bail!("cannot list network adapters (error {other})"),
         }
@@ -80,8 +80,12 @@ fn read_adapters(mut next: *const IP_ADAPTER_ADDRESSES_LH) -> Vec<Adapter> {
         // SAFETY: AdapterName is a NUL-terminated ANSI string, DnsSuffix a
         // NUL-terminated wide string, both owned by the buffer.
         let id = unsafe { entry.AdapterName.to_string() }.unwrap_or_default();
-        let Ok(guid) = GUID::try_from(id.trim_matches(['{', '}'])) else { continue };
-        let suffix = unsafe { entry.DnsSuffix.to_string() }.unwrap_or_default().to_ascii_lowercase();
+        let Ok(guid) = GUID::try_from(id.trim_matches(['{', '}'])) else {
+            continue;
+        };
+        let suffix = unsafe { entry.DnsSuffix.to_string() }
+            .unwrap_or_default()
+            .to_ascii_lowercase();
 
         let mut servers = Vec::new();
         let mut server = entry.FirstDnsServerAddress;
@@ -92,7 +96,12 @@ fn read_adapters(mut next: *const IP_ADAPTER_ADDRESSES_LH) -> Vec<Adapter> {
                 servers.push(ip);
             }
         }
-        adapters.push(Adapter { id, guid, suffix, servers });
+        adapters.push(Adapter {
+            id,
+            guid,
+            suffix,
+            servers,
+        });
     }
     adapters
 }
@@ -102,7 +111,9 @@ fn read_adapters(mut next: *const IP_ADAPTER_ADDRESSES_LH) -> Vec<Adapter> {
 unsafe fn socket_ip(sockaddr: *const SOCKADDR_IN) -> Option<IpAddr> {
     let v4 = unsafe { sockaddr.as_ref() }?;
     if v4.sin_family == AF_INET {
-        Some(IpAddr::V4(Ipv4Addr::from(u32::from_be(unsafe { v4.sin_addr.S_un.S_addr }))))
+        Some(IpAddr::V4(Ipv4Addr::from(u32::from_be(unsafe {
+            v4.sin_addr.S_un.S_addr
+        }))))
     } else if v4.sin_family == AF_INET6 {
         let v6 = unsafe { &*sockaddr.cast::<SOCKADDR_IN6>() };
         Some(IpAddr::V6(Ipv6Addr::from(unsafe { v6.sin6_addr.u.Byte })))
@@ -147,7 +158,10 @@ impl Backup {
         }
         std::fs::create_dir_all(path.parent().context("no data folder")?)?;
         let partial = path.with_extension("part");
-        std::fs::write(&partial, serde_json::to_vec_pretty(self)?)?;
+        let file = std::fs::File::create(&partial)?;
+        serde_json::to_writer(&file, self)?;
+        file.sync_all()?;
+        drop(file);
         std::fs::rename(&partial, &path)?;
         Ok(())
     }
@@ -159,8 +173,13 @@ impl Backup {
 pub fn take_over(with_v6: bool) -> anyhow::Result<usize> {
     let mut backup = Backup::load()?;
     let mut changed = 0;
-    for adapter in connected()? {
-        let current = Saved { v4: read(adapter.guid, false)?, v6: read(adapter.guid, true)? };
+    let adapters = connected()?;
+    anyhow::ensure!(!adapters.is_empty(), "No active network adapter");
+    for adapter in adapters {
+        let current = Saved {
+            v4: read(adapter.guid, false)?,
+            v6: read(adapter.guid, true)?,
+        };
         let wanted_v6 = if with_v6 { OURS_V6 } else { current.v6.as_str() };
         if current.v4 == OURS_V4 && current.v6 == wanted_v6 {
             continue;
@@ -175,8 +194,15 @@ pub fn take_over(with_v6: bool) -> anyhow::Result<usize> {
         if with_v6 {
             write(adapter.guid, true, OURS_V6).with_context(|| format!("cannot change adapter {}", adapter.id))?;
         }
+        anyhow::ensure!(
+            read(adapter.guid, false)? == OURS_V4 && (!with_v6 || read(adapter.guid, true)? == OURS_V6),
+            "Windows did not confirm the requested DNS settings"
+        );
         tracing::info!(adapter = adapter.id, "DNS now points at Carbon");
         changed += 1;
+    }
+    if changed > 0 {
+        forget_cached_answers();
     }
     Ok(changed)
 }
@@ -185,7 +211,6 @@ pub fn take_over(with_v6: bool) -> anyhow::Result<usize> {
 /// stay in the backup until they come back.
 pub fn give_back() -> anyhow::Result<usize> {
     let mut backup = Backup::load()?;
-    let present: Vec<String> = connected()?.into_iter().map(|adapter| adapter.id).collect();
     let mut restored = 0;
     let mut failures = Vec::new();
     for (id, saved) in std::mem::take(&mut backup.adapters) {
@@ -200,9 +225,7 @@ pub fn give_back() -> anyhow::Result<usize> {
             Err(e) => {
                 tracing::warn!(adapter = id, "cannot give the DNS back yet: {e:#}");
                 // An unplugged adapter gets its setting back when it returns.
-                if present.contains(&id) {
-                    failures.push(format!("{id}: {e:#}"));
-                }
+                failures.push(format!("{id}: {e:#}"));
                 backup.adapters.insert(id, saved);
             }
         }
@@ -210,6 +233,9 @@ pub fn give_back() -> anyhow::Result<usize> {
     backup.save()?;
     if !failures.is_empty() {
         bail!("cannot give the DNS back to {}", failures.join("; "));
+    }
+    if restored > 0 {
+        forget_cached_answers();
     }
     Ok(restored)
 }
@@ -243,7 +269,9 @@ fn dhcp_servers(adapter_id: &str) -> Vec<IpAddr> {
 }
 
 fn parse_list(text: &str) -> Vec<IpAddr> {
-    text.split([' ', ',', ';']).filter_map(|part| part.trim().parse().ok()).collect()
+    text.split([' ', ',', ';'])
+        .filter_map(|part| part.trim().parse().ok())
+        .collect()
 }
 
 fn read(guid: GUID, v6: bool) -> anyhow::Result<String> {

@@ -80,26 +80,35 @@ impl Engine {
         match (index, enabled, fits) {
             (Some(i), false, _) => {
                 let entry = self.store.planted.remove(i);
-                remove(&entry, false);
+                if !remove(&entry, false).failed.is_empty() {
+                    self.store.planted.insert(i,entry);
+                    return placement(String::new(), PlacementState::Skipped { reason: "File cleanup pending".into() }, None);
+                }
                 placement(String::new(), PlacementState::Disabled, None)
             }
             (Some(i), true, Err(reason)) => {
                 let entry = self.store.planted.remove(i);
                 tracing::info!(bait = spec.id, user = %user.name, %reason, "retiring bait");
-                remove(&entry, false);
+                if !remove(&entry, false).failed.is_empty() {
+                    self.store.planted.insert(i,entry);
+                    return placement(String::new(), PlacementState::Skipped { reason: "File cleanup pending".into() }, None);
+                }
                 placement(String::new(), PlacementState::Skipped { reason }, None)
             }
             (Some(i), true, Ok(())) => {
                 let entry = &self.store.planted[i];
                 let health = inspect(entry);
-                let refresh = health.missing || (replant && health.changed);
+                let refresh = (health.missing && !health.changed) || (replant && health.changed);
                 if !refresh {
                     let state = if health.changed { PlacementState::Changed } else { PlacementState::Armed };
                     return placement(location(entry), state, Some(entry.planted_at));
                 }
                 let entry = self.store.planted.remove(i);
                 tracing::info!(bait = spec.id, user = %user.name, "replanting bait");
-                remove(&entry, replant);
+                if !remove(&entry, replant).failed.is_empty() {
+                    self.store.planted.insert(i,entry);
+                    return placement(String::new(), PlacementState::Skipped { reason: "File cleanup pending".into() }, None);
+                }
                 self.plant(spec, user, &placement)
             }
             (None, false, _) => placement(String::new(), PlacementState::Disabled, None),
@@ -158,15 +167,21 @@ impl Engine {
             .collect()
     }
 
-    pub fn remove_all(&mut self) -> (usize, Vec<PathBuf>) {
+    pub fn remove_all(&mut self) -> anyhow::Result<(usize, Vec<PathBuf>)> {
         let mut removed = 0;
         let mut kept = Vec::new();
         let mut dirs = Vec::new();
-        for entry in self.store.planted.drain(..) {
+        let mut pending = 0;
+        for mut entry in std::mem::take(&mut self.store.planted) {
             let outcome = remove(&entry, false);
             removed += outcome.removed;
             kept.extend(outcome.kept);
-            dirs.extend(entry.created_dirs);
+            dirs.extend(entry.created_dirs.clone());
+            if !outcome.failed.is_empty() {
+                entry.files.retain(|file| outcome.failed.contains(&file.path));
+                pending += entry.files.len();
+                self.store.planted.push(entry);
+            }
         }
         // A folder made for one bait may have held another's files when that
         // bait was removed; now that all are gone, try again, deepest first.
@@ -174,10 +189,9 @@ impl Engine {
         for dir in dirs {
             let _ = std::fs::remove_dir(dir);
         }
-        if let Err(e) = self.store.save(&self.path) {
-            tracing::error!("cannot save the bait store: {e:#}");
-        }
-        (removed, kept)
+        self.store.save(&self.path)?;
+        anyhow::ensure!(pending == 0, "Retry cleanup for {pending} unreadable or busy bait files");
+        Ok((removed, kept))
     }
 }
 
@@ -201,13 +215,14 @@ fn inspect(entry: &Planted) -> Health {
 struct Removal {
     removed: usize,
     kept: Vec<PathBuf>,
+    failed: Vec<PathBuf>,
 }
 
 /// Deletes a bait's files and the folders Carbon made for them. A file whose
 /// contents changed is kept unless `include_changed`: it may now hold
 /// something real, e.g. an app installed later wrote over it.
 fn remove(entry: &Planted, include_changed: bool) -> Removal {
-    let mut removal = Removal { removed: 0, kept: Vec::new() };
+    let mut removal = Removal { removed: 0, kept: Vec::new(), failed: Vec::new() };
     for file in &entry.files {
         match std::fs::read(&file.path) {
             Ok(bytes) if include_changed || sha256(&bytes) == file.sha256 => {
@@ -215,7 +230,7 @@ fn remove(entry: &Planted, include_changed: bool) -> Removal {
                     Ok(()) => removal.removed += 1,
                     Err(e) => {
                         tracing::warn!(path = %file.path.display(), "cannot remove bait file: {e}");
-                        removal.kept.push(file.path.clone());
+                        removal.failed.push(file.path.clone());
                     }
                 }
             }
@@ -223,7 +238,8 @@ fn remove(entry: &Planted, include_changed: bool) -> Removal {
                 tracing::warn!(path = %file.path.display(), "bait file changed, leaving it in place");
                 removal.kept.push(file.path.clone());
             }
-            Err(_) => {} // already gone
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => removal.failed.push(file.path.clone()),
         }
     }
     // Deepest first; remove_dir refuses non-empty folders, which is the point.
@@ -336,6 +352,25 @@ mod tests {
         assert_eq!(outcome.kept, vec![root.join(r"a\two.txt")]);
         assert_eq!(std::fs::read(root.join(r"a\two.txt")).unwrap(), b"real data");
         assert!(!root.join(r"a\b").exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn failed_cleanup_remains_in_the_store_for_retry() {
+        let root = temp_dir("retry");
+        let store = root.join("baits.json");
+        let path = root.join("file");
+        std::fs::create_dir(&path).unwrap(); // fixture: not readable as a regular file
+        let mut engine = Engine::load(store.clone()).unwrap();
+        engine.store.planted.push(Planted { bait: "t".into(), sid: "s".into(), user: "u".into(),
+            files: vec![PlantedFile { path: path.clone(), sha256: sha256(b"data") }],
+            created_dirs: vec![], planted_at: 0 });
+        assert!(engine.remove_all().is_err());
+        let mut retry = Engine::load(store).unwrap();
+        assert_eq!(retry.store.planted.len(), 1);
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, b"data").unwrap();
+        assert_eq!(retry.remove_all().unwrap().0, 1);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
