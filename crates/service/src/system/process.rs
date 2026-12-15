@@ -73,10 +73,11 @@ fn open_same(process: ProcessRef, access: PROCESS_ACCESS_RIGHTS) -> anyhow::Resu
     let handle = match open(process.pid, access | PROCESS_QUERY_LIMITED_INFORMATION) {
         Ok(handle) => handle,
         // Gone, or the id now belongs to something we may not open.
-        Err(_) if identify(process.pid).is_none_or(|now| now != process) => return Ok(None),
+        Err(e) if e.code() == windows::core::HRESULT::from_win32(87) => return Ok(None),
+        Err(_) if identify(process.pid).is_some_and(|now| now != process) => return Ok(None),
         Err(e) => return Err(e).context("Windows refused access to the program"),
     };
-    if start_time(&handle) != Some(process.started) {
+    if start_time(&handle).context("Cannot confirm process identity")? != process.started {
         return Ok(None);
     }
     Ok(Some(handle))
@@ -110,7 +111,9 @@ pub fn kill(process: ProcessRef) -> anyhow::Result<bool> {
     // SAFETY: the handle has PROCESS_TERMINATE and SYNCHRONIZE access.
     unsafe {
         TerminateProcess(handle.0, 1).context("Windows would not close it")?;
-        WaitForSingleObject(handle.0, 5_000);
+        if WaitForSingleObject(handle.0, 5_000) != windows::Win32::Foundation::WAIT_OBJECT_0 {
+            bail!("Windows did not confirm the program closed; no file was moved");
+        }
     }
     Ok(true)
 }

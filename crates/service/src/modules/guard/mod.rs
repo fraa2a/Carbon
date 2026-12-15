@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::Context;
 use carbon_proto::{CatchAction, CatchInfo, CatchState, Event, ModuleState, Outcome, ProtoError, Request, Response};
 use ferrisetw::trace::UserTrace;
-use sha2::{Digest, Sha256};
+
 
 use super::{Module, ModuleContext, Reply};
 use crate::logging;
@@ -262,7 +262,7 @@ fn remove(record: &mut Record) -> anyhow::Result<()> {
     process::kill(process).context("Carbon could not close it")?;
     record.info.frozen = false;
     if !record.windows_host && !record.info.path.is_empty() {
-        let stored = quarantine::put_away(Path::new(&record.info.path), &quarantine_dir(), &record.info.id.to_string())
+        let stored = quarantine::put_away(Path::new(&record.info.path), &quarantine_dir(), &record.info.id.to_string(), record.sha256.as_deref())
             .context("It is closed, but its file could not be moved to quarantine")?;
         record.quarantined = Some(stored);
     }
@@ -275,7 +275,7 @@ fn remove(record: &mut Record) -> anyhow::Result<()> {
 /// unfreezes the program.
 fn allow(record: &mut Record) -> anyhow::Result<()> {
     if let Some(stored) = &record.quarantined {
-        quarantine::restore(stored, Path::new(&record.info.path)).context("Its file could not be put back")?;
+        quarantine::restore(stored, Path::new(&record.info.path), record.sha256.as_deref()).context("Its file could not be put back")?;
         record.quarantined = None;
     }
     firewall::unblock(&record.filter_ids).context("Its internet could not be given back")?;
@@ -311,8 +311,7 @@ fn lift_earlier_blocks(records: &mut [Record], path: &str) {
 }
 
 fn file_sha256(path: &Path) -> Option<String> {
-    let bytes = std::fs::read(path).ok()?;
-    Some(hex::encode(Sha256::digest(&bytes)))
+    quarantine::digest(path).ok()
 }
 
 fn unix_now() -> u64 {
