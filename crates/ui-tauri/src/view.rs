@@ -46,7 +46,7 @@ pub struct Screen {
     pub headline: String,
     pub detail: String,
     pub tone: Tone,
-    /// Bottom of the side rail, e.g. `Service 0.1.0`.
+    /// Service version in Settings, e.g. `Service 0.1.0`.
     pub service: String,
     pub service_tone: Tone,
     pub modules: Vec<ModuleLine>,
@@ -260,13 +260,15 @@ impl Screen {
                     Protection::AtRisk => ("At risk", Tone::Bad),
                 };
                 let detail = match baits {
-                    _ if !watching => "Live file monitoring is not running. Review the service checks below.".to_owned(),
+                    _ if !watching => "Live file monitoring is not running. Check the service in Settings.".to_owned(),
                     _ if state.read_only && status.review_needed => "A program needs review. Quit the tray app and open Carbon as administrator to decide.".into(),
                     _ if state.read_only => "Health overview only. Open Carbon as an administrator to review activity and make changes.".to_owned(),
                     None => "Getting the baits ready.".to_owned(),
                     Some(_) if armed == 0 => "No baits are in place yet.".to_owned(),
-                    Some(_) => format!("Guard is monitoring {armed} bait {} for unexpected access.",
-                        if armed == 1 { "type" } else { "types" }),
+                    Some(_) if waiting > 0 || status.review_needed => "Check the flagged program before deciding what to do.".to_owned(),
+                    Some(_) if alert.is_some() => "A monitored file has changed.".to_owned(),
+                    Some(_) if status.protection != Protection::Protected => "Some protection features are unavailable. Check Settings for details.".to_owned(),
+                    Some(_) => "Live monitoring is on.".to_owned(),
                 };
                 (
                     headline.to_owned(),

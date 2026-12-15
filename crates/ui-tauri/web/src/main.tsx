@@ -14,12 +14,10 @@ import {
   X,
   RefreshCw,
   LockKeyhole,
-  Activity,
 } from "lucide-react";
 import { desktop, errorToast, useActions, useSnapshot } from "./bridge";
 import { Button } from "./components/ui/button";
 import { pages, type Page } from "./pages";
-import "@fontsource-variable/inter/index.css";
 import "../style.css";
 
 const nav = {
@@ -97,7 +95,6 @@ function App() {
   const View = pages[page];
   const disabled = !!error || !s || s.service_tone !== "good";
   const manage = !disabled && !s?.read_only;
-  const status = s?.service_tone ?? "neutral";
   return (
     <>
       <Frame />
@@ -116,24 +113,13 @@ function App() {
                 >
                   <Icon />
                   <span>{name}</span>
-                  {name === "History" && !!s?.waiting && <b>{s.waiting}</b>}
+                  {name === "History" && manage && !!s?.waiting && (
+                    <b>{s.waiting}</b>
+                  )}
                 </button>
               );
             })}
           </nav>
-          <div className="service" title={s?.service ?? "Connecting"}>
-            <Activity className={status} />
-            <div>
-              <strong>{s?.service ?? "Connecting"}</strong>
-              <small>
-                {disabled
-                  ? "Not connected"
-                  : s.read_only
-                    ? "Health only"
-                    : "Connected"}
-              </small>
-            </div>
-          </div>
         </aside>
         <main ref={content}>
           <div className="page" key={page}>
@@ -142,7 +128,7 @@ function App() {
                 <h1>{page}</h1>
                 {info[page] && <p>{info[page]}</p>}
               </div>
-              {manage && (page === "Overview" || page === "Baits") && (
+              {manage && page === "Baits" && (
                 <Button
                   variant="outline"
                   disabled={actions.busy("check")}
@@ -196,13 +182,14 @@ function App() {
         toastOptions={{
           duration: 3200,
           style: {
-            background: "#23272d",
+            background: "#252525",
             color: "#f8fafc",
-            border: "1px solid #424751",
-            fontSize: "13px",
+            border: "1px solid #3C3C3C",
+            borderRadius: "2px",
+            fontSize: "12px",
             overflowWrap: "anywhere",
           },
-          success: { iconTheme: { primary: "#71e7bb", secondary: "#111916" } },
+          success: { iconTheme: { primary: "#78d39a", secondary: "#1E1E1E" } },
         }}
       />
     </>

@@ -5,7 +5,7 @@ const base = {
   tone: "good",
   service: "Service 0.1.0",
   service_tone: "good",
-  detail: "Guard is monitoring 14 bait types for unexpected access.",
+  detail: "Live monitoring is on.",
   read_only: false,
   modules: [
     ["link", "App link", "Running"],
@@ -133,6 +133,12 @@ for (const width of [1280, 960, 720]) {
       ).toBeVisible();
       await page.evaluate(() => document.fonts.ready);
       await page.screenshot({ path: testInfo.outputPath("overview.png") });
+      await expect(page.getByText("No detections recorded")).toBeVisible();
+      await expect(page.getByText("Bait coverage")).toHaveCount(0);
+      await expect(page.getByText("Service checks")).toHaveCount(0);
+      await expect(page.getByText("Baits in place")).toHaveCount(0);
+      await expect(page.getByText("Connected", { exact: true })).toHaveCount(0);
+      await page.getByRole("button", { name: "Baits", exact: true }).click();
       await page.getByRole("button", { name: "Check now" }).click();
       const toast = page.getByText("Bait check complete");
       await expect(toast).toBeVisible();
@@ -241,6 +247,7 @@ test("health only shows no service controls or activity", async ({ page }) => {
 });
 test("service errors never become success toasts", async ({ page }) => {
   await load(page);
+  await page.getByRole("button", { name: "Baits", exact: true }).click();
   await page.evaluate(() => (window.fail = true));
   await page.getByRole("button", { name: "Check now" }).click();
   await expect(page.getByText("Error: Check unavailable")).toBeVisible();
@@ -292,6 +299,7 @@ test("duplicate clicks cannot enqueue another check while the first is pending",
       await new Promise((resolve) => (window.release = resolve));
     };
   });
+  await page.getByRole("button", { name: "Baits", exact: true }).click();
   const check = page.getByRole("button", { name: "Check now" });
   await check.click();
   await expect(page.getByRole("button", { name: "Checking" })).toBeDisabled();
@@ -300,4 +308,117 @@ test("duplicate clicks cannot enqueue another check while the first is pending",
   expect(await page.evaluate(() => window.sent)).toEqual([
     { type: "check_baits" },
   ]);
+});
+
+const event = {
+  id: 8,
+  process: "Sample editor.exe",
+  waiting: false,
+  removed: true,
+  path: "Example folder",
+  what: "Opened a decoy · 20 minutes ago",
+  note: "",
+  state: "Removed",
+  tone: "neutral",
+};
+test("the overview prioritizes the current decision and lists recent activity once", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1120, height: 690 });
+  const candidate = {
+    ...event,
+    id: 9,
+    process: "Example viewer.exe",
+    waiting: true,
+    removed: false,
+    state: "Waiting for you",
+    tone: "bad",
+  };
+  await load(page, {
+    ...base,
+    waiting: 1,
+    review_needed: true,
+    headline: "Review needed",
+    tone: "bad",
+    detail: "Check the flagged program before deciding what to do.",
+    history: [candidate, event],
+    catch_alert: {
+      id: 9,
+      title: "Review Example viewer.exe",
+      detail:
+        "It opened a decoy file. Check the program and its location before deciding.",
+    },
+  });
+  const alert = page.getByRole("alert");
+  await expect(alert.getByText("Review Example viewer.exe")).toBeVisible();
+  await expect(page.getByText("Sample editor.exe")).toBeVisible();
+  await expect(
+    page.getByText("Example viewer.exe", { exact: true }),
+  ).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath("pending.png") });
+  const decision = alert.getByRole("button", { name: "Remove", exact: true });
+  await decision.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(decision).toBeFocused();
+  expect(await page.evaluate(() => window.sent)).toEqual([]);
+  await page.getByRole("button", { name: /Sample editor/ }).click();
+  await expect(
+    page.getByRole("heading", { level: 1, name: "History" }),
+  ).toBeVisible();
+});
+test("the home page never claims empty history before it is loaded or discloses stale details", async ({
+  page,
+}) => {
+  await load(page, { ...base, history: null });
+  await expect(page.getByText("Loading detection history…")).toBeVisible();
+  await expect(page.getByText("No detections recorded")).toHaveCount(0);
+  for (const [revision, read_only, service_tone] of [
+    [2, true, "good"],
+    [3, false, "bad"],
+  ]) {
+    await page.evaluate((s) => window.emit(s), {
+      ...base,
+      revision,
+      read_only,
+      service_tone,
+      headline: "Review needed",
+      tone: "bad",
+      waiting: 1,
+      review_needed: true,
+      history: [event],
+      catch_alert: { id: 8, title: "Do not show this", detail: "Redacted" },
+    });
+    await expect(
+      page.getByRole("heading", { name: "Review needed" }),
+    ).toBeVisible();
+    await expect(page.getByText("Do not show this")).toHaveCount(0);
+    await expect(page.getByText("Sample editor.exe")).toHaveCount(0);
+    await expect(page.getByText("View history")).toHaveCount(0);
+    await expect(page.getByText("DNS requests blocked today")).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Remove", exact: true }),
+    ).toHaveCount(0);
+  }
+});
+test("recent detections are bounded and readable in the minimum window", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 720, height: 540 });
+  await load(page, {
+    ...base,
+    history: Array.from({ length: 7 }, (_, i) => ({
+      ...event,
+      id: i,
+      process: i === 0 ? "Sample ".repeat(20) : "Example " + i,
+    })),
+  });
+  await expect(page.locator(".incident")).toHaveCount(5);
+  expect(
+    await page
+      .locator("main")
+      .evaluate((el) => el.scrollWidth - el.clientWidth),
+  ).toBe(0);
+  await page.screenshot({ path: testInfo.outputPath("recent.png") });
 });

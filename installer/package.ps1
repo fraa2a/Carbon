@@ -25,7 +25,7 @@ New-Item -ItemType Directory -Force -Path $out | Out-Null
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'target' }
 Copy-Item (Join-Path $target 'release\carbon.exe'), (Join-Path $target 'release\carbon-svc.exe') $out
 Copy-Item (Join-Path $PSScriptRoot 'install.ps1'), (Join-Path $PSScriptRoot 'uninstall.ps1'), (Join-Path $PSScriptRoot 'README.txt') $out
-Copy-Item (Join-Path $root 'LICENSE'), (Join-Path $web 'SHADCN-LICENSE.txt'), (Join-Path $web 'dist\INTER-LICENSE.txt'), (Join-Path $web 'dist\third-party-licenses.txt') $out
+Copy-Item (Join-Path $root 'LICENSE'), (Join-Path $web 'SHADCN-LICENSE.txt'), (Join-Path $web 'dist\third-party-licenses.txt') $out
 $files = [ordered]@{}
 foreach ($item in (Get-ChildItem -File -LiteralPath $out | Sort-Object Name)) {
     if ($RequireSigned -and $item.Extension -in @('.exe','.ps1')) {

@@ -7,7 +7,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, Tray
 use tauri::{AppHandle, Manager, WebviewWindow};
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Dwm::{
-    DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
     DwmSetWindowAttribute,
 };
 use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForSingleObject};
@@ -135,15 +135,15 @@ pub fn open_logs() -> std::io::Result<()> {
     Ok(())
 }
 
-/// The frame Windows draws around Carbon's own top bar: rounded corners, a
+/// The frame Windows draws around Carbon's own top bar: square corners, a
 /// thin jet border and dark system parts, so the window still reads as a
 /// window. Older Windows ignores the parts it does not know.
 pub fn style_frame(window: &WebviewWindow) {
     let Ok(handle) = window.hwnd() else { return };
     let hwnd = HWND(handle.0);
-    let corners = DWMWCP_ROUND;
-    // COLORREF is 0x00BBGGRR: jet-700, #2A2A2A.
-    let border: u32 = 0x002A_2A2A;
+    let corners = DWMWCP_DONOTROUND;
+    // COLORREF is 0x00BBGGRR: jet border, #3C3C3C.
+    let border: u32 = 0x003C_3C3C;
     let dark: i32 = 1;
     // SAFETY: each value lives across its call and its size is passed.
     unsafe {

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   ArrowUpRight,
-  ShieldCheck,
+  History as HistoryIcon,
   ShieldAlert,
   Eye,
   Layers3,
@@ -29,7 +29,6 @@ import {
   Decision,
   useFilter,
 } from "./components/common";
-import { Crystal } from "./components/crystal";
 export type Page =
   "Overview" | "Baits" | "Network" | "Apps" | "History" | "Settings";
 type Props = { s: Snapshot; actions: Actions; go: (page: Page) => void };
@@ -79,28 +78,27 @@ function ModuleChecks({ s }: { s: Snapshot }) {
   );
 }
 function Overview({ s, actions, go }: Props) {
-  const alert = s.catch_alert;
-  const current = s.history?.find((h) => h.id === alert?.id);
-  const { shield, apps } = s;
+  // Never reuse activity or controls from an earlier privileged snapshot.
+  const available = s.service_tone === "good" && !s.read_only;
+  const alert = available ? s.catch_alert : null;
+  const current = s.history?.find((h) => h.id === alert?.id && h.waiting);
+  const recent = available
+    ? s.history?.filter((h) => h.id !== current?.id).slice(0, 5)
+    : null;
+  const pending = s.review_needed || s.waiting > 0;
   return (
     <>
-      <section className={"hero " + s.tone} aria-label="Protection status">
-        <div className="hero-text">
-          <div className="eyebrow">
-            {s.tone === "good" ? (
-              <ShieldCheck />
-            ) : s.tone === "bad" ? (
-              <ShieldAlert />
-            ) : (
-              <Radio />
-            )}{" "}
-            Protection status
-          </div>
+      <section
+        className={"protection " + s.tone}
+        aria-label="Protection status"
+      >
+        <img src="./carbon.png" alt="" />
+        <div>
           <h2 aria-live="polite">{s.headline}</h2>
           <p>{s.detail}</p>
         </div>
-        <Crystal />
       </section>
+
       {alert && (
         <section role="alert" className="callout bad">
           <ShieldAlert />
@@ -109,15 +107,24 @@ function Overview({ s, actions, go }: Props) {
             <p>{alert.detail}</p>
             {current?.path && <code>{current.path}</code>}
             <div className="actions">
-              {current && <Decision actions={actions} entry={current} />}
-              <Button variant="ghost" size="sm" onClick={() => go("History")}>
-                Review history
-              </Button>
+              {current && (
+                <Decision key={current.id} actions={actions} entry={current} />
+              )}
+              {s.waiting > 1 && (
+                <Button variant="ghost" size="sm" onClick={() => go("History")}>
+                  Review all ({s.waiting})
+                </Button>
+              )}
             </div>
           </div>
         </section>
       )}
-      {s.alert && (
+      {available && pending && !alert && (
+        <p role="status">
+          A decision is pending. Waiting for the event details.
+        </p>
+      )}
+      {available && s.alert && (
         <section role="alert" className="callout warn">
           <ShieldAlert />
           <div>
@@ -129,57 +136,56 @@ function Overview({ s, actions, go }: Props) {
           </div>
         </section>
       )}
-      {!s.read_only && s.service_tone === "good" && (
-        <div className="metrics">
-          <button onClick={() => go("Baits")}>
-            <Layers3 /> Baits in place <ArrowUpRight />
-            <strong>{s.baits ? s.armed : "—"}</strong>
-            <small>
-              {s.watching ? "Guard is monitoring" : "Monitoring unavailable"}
-            </small>
-          </button>
-          <button onClick={() => go("Network")}>
-            <Globe2 /> Blocked today <ArrowUpRight />
-            <strong>{shield?.blocked ?? "—"}</strong>
-            <small>
-              {shield
-                ? shield.lookups + " DNS lookups"
-                : "Waiting for network data"}
-            </small>
-          </button>
-          <button onClick={() => go("Apps")}>
-            <Network /> Apps online <ArrowUpRight />
-            <strong>{apps?.filter((a) => a.online).length ?? "—"}</strong>
-            <small>
-              {apps
-                ? apps.filter((a) => a.blocked).length + " with access blocked"
-                : "Waiting for apps"}
-            </small>
-          </button>
-        </div>
-      )}
-      {s.round && (
-        <Panel title="Bait coverage" aside={<span>{s.round.when}</span>}>
-          {!s.round.stations.length ? (
-            <Empty>No baits are currently in place.</Empty>
-          ) : (
-            <div className="stations">
-              {s.round.stations.map((g) => (
-                <div key={g.label}>
-                  <h3>{g.label}</h3>
-                  <div aria-hidden className="marks">
-                    {g.marks.map((m, i) => (
-                      <i key={i} className={m} />
-                    ))}
-                  </div>
-                  <small>{g.count}</small>
-                </div>
-              ))}
+      {available && (
+        <section className="detections" aria-labelledby="detection-heading">
+          <div className="section-line">
+            <h2 id="detection-heading">Recent detections</h2>
+            <Button variant="ghost" size="sm" onClick={() => go("History")}>
+              View history <ArrowUpRight />
+            </Button>
+          </div>
+          {!recent ? (
+            <p role="status">Loading detection history…</p>
+          ) : !recent.length ? (
+            <div className="quiet">
+              <HistoryIcon />
+              <div>
+                <h3>
+                  {alert || pending
+                    ? "No other detections"
+                    : "No detections recorded"}
+                </h3>
+                <p>
+                  Unexpected access to a decoy file appears here for review.
+                </p>
+              </div>
             </div>
+          ) : (
+            <ul>
+              {recent.map((item) => (
+                <li key={item.id}>
+                  <button className="incident" onClick={() => go("History")}>
+                    <span>
+                      <strong>{item.process}</strong>
+                      <small>{item.what}</small>
+                    </span>
+                    <Signal tone={item.tone}>{item.state}</Signal>
+                    <ArrowUpRight />
+                  </button>
+                </li>
+              ))}
+            </ul>
           )}
-        </Panel>
+          {s.shield && (
+            <button className="network-line" onClick={() => go("Network")}>
+              <Globe2 />
+              <span>DNS requests blocked today</span>
+              <strong>{s.shield.blocked}</strong>
+              <ArrowUpRight />
+            </button>
+          )}
+        </section>
       )}
-      <ModuleChecks s={s} />
     </>
   );
 }
