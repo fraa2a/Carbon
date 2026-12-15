@@ -71,7 +71,7 @@ fn watch() -> Result<()> {
 
 pub fn remove_all() -> Result<()> {
     let mut engine = Engine::load(baits::store_path())?;
-    let (removed, kept) = engine.remove_all();
+    let (removed, kept) = engine.remove_all()?;
     println!("Removed {removed} bait files.");
     for path in kept {
         println!("Left in place because something changed it: {}", path.display());
