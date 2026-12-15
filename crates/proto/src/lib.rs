@@ -32,7 +32,10 @@ use serde::{Deserialize, Serialize};
 pub const PIPE_NAME: &str = r"\\.\pipe\carbon";
 
 /// Bumped whenever a change would break an older front end.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
+
+/// Only interactive, local sessions. Returns redacted health and no private data.
+pub const STATUS_PIPE: &str = r"\\.\pipe\carbon-status";
 
 /// A request from a front end, tagged with an id the reply will carry back.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

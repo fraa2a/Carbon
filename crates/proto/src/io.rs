@@ -89,8 +89,13 @@ mod tests {
     async fn eof_and_limit_are_distinct_errors() {
         let mut frames = FrameReader::default();
         let data = vec![b' '; MAX_FRAME_BYTES];
-        assert!(matches!(frames.read::<String>(&mut &data[..]).await, Err(IoError::Frame(FrameError::TooLarge(_)))));
+        assert!(matches!(
+            frames.read::<String>(&mut &data[..]).await,
+            Err(IoError::Frame(FrameError::TooLarge(_)))
+        ));
         let mut frames = FrameReader::default();
-        assert!(matches!(frames.read::<String>(&mut &b"\"hello"[..]).await, Err(IoError::Io(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof));
+        assert!(
+            matches!(frames.read::<String>(&mut &b"\"hello"[..]).await, Err(IoError::Io(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof)
+        );
     }
 }

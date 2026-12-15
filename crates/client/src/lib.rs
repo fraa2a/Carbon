@@ -21,6 +21,7 @@ use tokio::sync::{mpsc, oneshot};
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppState {
     pub connection: Connection,
+    pub read_only: bool,
     /// The last status the service sent. `None` until the first one arrives
     /// and again after the connection is lost, so a UI never shows stale data
     /// as if it were live.
