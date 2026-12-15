@@ -125,15 +125,14 @@ pub fn set_starts_with_windows(on: bool) -> std::io::Result<()> {
 }
 
 /// The service's log folder, in Explorer.
-pub fn open_logs() {
+pub fn open_logs() -> std::io::Result<()> {
     let data = std::env::var_os("CARBON_DATA_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into())).join("Carbon"));
     let logs = data.join("logs");
-    let target = if logs.is_dir() { logs } else { data };
-    if let Err(e) = std::process::Command::new("explorer.exe").arg(target).spawn() {
-        eprintln!("cannot open the logs: {e}");
-    }
+    std::fs::read_dir(&logs)?;
+    std::process::Command::new("explorer.exe").arg(logs).spawn()?;
+    Ok(())
 }
 
 /// The frame Windows draws around Carbon's own top bar: rounded corners, a

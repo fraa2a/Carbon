@@ -12,7 +12,7 @@ mod shell;
 mod view;
 
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use carbon_client::{AppState, ClientHandle, Request};
@@ -38,7 +38,26 @@ struct Shared {
     client: ClientHandle,
     /// The latest state, kept so the clock can redraw relative times and a
     /// freshly loaded page can draw at once.
-    latest: Mutex<Option<AppState>>,
+    latest: Arc<Mutex<Latest>>,
+}
+
+#[derive(Default)]
+struct Latest {
+    state: Option<AppState>,
+    revision: u64,
+}
+
+impl Latest {
+    fn snapshot(&mut self, state: Option<&AppState>) -> Option<view::Screen> {
+        if let Some(state) = state {
+            self.state = Some(state.clone());
+        }
+        let state = self.state.as_ref()?;
+        self.revision += 1;
+        let mut screen = view::Screen::from_state(state, unix_now());
+        screen.revision = self.revision;
+        Some(screen)
+    }
 }
 
 #[derive(Serialize)]
@@ -65,11 +84,13 @@ fn main() {
             let handle = app.handle().clone();
             let _ = APP.set(handle.clone());
 
+            let latest = Arc::new(Mutex::new(Latest::default()));
             let client = carbon_client::start("carbon-ui-tauri", {
                 let handle = handle.clone();
-                move |state| on_state(&handle, state)
+                let latest = latest.clone();
+                move |state| on_state(&handle, &latest, state)
             })?;
-            app.manage(Shared { client, latest: Mutex::new(None) });
+            app.manage(Shared { client, latest });
             start_clock(handle.clone());
 
             match shell::start_tray(&handle) {
@@ -101,11 +122,8 @@ fn main() {
 }
 
 /// Runs on the client's thread every time the state changes.
-fn on_state(app: &AppHandle, state: &AppState) {
-    if let Some(shared) = app.try_state::<Shared>() {
-        *shared.latest.lock().expect("state lock") = Some(state.clone());
-    }
-    let screen = view::Screen::from_state(state, unix_now());
+fn on_state(app: &AppHandle, latest: &Mutex<Latest>, state: &AppState) {
+    let screen = latest.lock().expect("state lock").snapshot(Some(state)).expect("state supplied");
     shell::show_state(app, screen.tone, &screen.headline);
     let catch = screen.catch_alert.as_ref().map_or(-1, |alert| alert.id as i64);
     let _ = app.emit("screen", &screen);
@@ -122,9 +140,9 @@ fn start_clock(app: AppHandle) {
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(CLOCK_TICK);
-            let state = app.state::<Shared>().latest.lock().expect("state lock").clone();
-            if let Some(state) = state {
-                let _ = app.emit("screen", view::Screen::from_state(&state, unix_now()));
+            let snapshot = app.state::<Shared>().latest.lock().expect("state lock").snapshot(None);
+            if let Some(screen) = snapshot {
+                let _ = app.emit("screen", screen);
             }
         }
     });
@@ -134,8 +152,7 @@ fn start_clock(app: AppHandle) {
 /// client has reported anything.
 #[tauri::command]
 fn screen(shared: State<'_, Shared>) -> Option<view::Screen> {
-    let state = shared.latest.lock().expect("state lock").clone()?;
-    Some(view::Screen::from_state(&state, unix_now()))
+    shared.latest.lock().expect("state lock").snapshot(None)
 }
 
 /// Sends one request to the service. The new state arrives as a `screen`
@@ -161,8 +178,8 @@ fn set_start_with_windows(on: bool) -> Result<bool, String> {
 }
 
 #[tauri::command]
-fn open_logs() {
-    shell::open_logs();
+fn open_logs() -> Result<(), String> {
+    shell::open_logs().map_err(|e| format!("Cannot open the log folder: {e}"))
 }
 
 fn unix_now() -> u64 {

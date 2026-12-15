@@ -40,6 +40,8 @@ pub enum Mark {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Screen {
+    pub revision: u64,
+    pub read_only: bool,
     pub headline: String,
     pub detail: String,
     pub tone: Tone,
@@ -186,6 +188,7 @@ pub struct BaitLine {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ModuleLine {
+    pub id: String,
     pub name: String,
     pub state: String,
     pub tone: Tone,
@@ -244,7 +247,10 @@ impl Screen {
             ),
             (Connection::Connected, Some(status)) => {
                 let (headline, tone) = match status.protection {
-                    _ if waiting > 0 => ("Program stopped", Tone::Bad),
+                    _ if waiting > 0 => ("Review needed", Tone::Bad),
+                    Protection::Protected if !watching => ("Partly protected", Tone::Warn),
+                    Protection::Protected if !state.read_only && baits.is_none() => ("Checking protection", Tone::Neutral),
+                    Protection::Protected if !state.read_only && armed == 0 => ("No active baits", Tone::Warn),
                     // A rewritten bait may be a thief at work: never call
                     // that "Protected" in green.
                     Protection::Protected if alert.is_some() => ("Needs a look", Tone::Warn),
@@ -253,13 +259,12 @@ impl Screen {
                     Protection::AtRisk => ("At risk", Tone::Bad),
                 };
                 let detail = match baits {
+                    _ if !watching => "Live file monitoring is not running. Review the service checks below.".to_owned(),
+                    _ if state.read_only => "Health overview only. Open Carbon as an administrator to review activity and make changes.".to_owned(),
                     None => "Getting the baits ready.".to_owned(),
                     Some(_) if armed == 0 => "No baits are in place yet.".to_owned(),
-                    Some(_) => format!(
-                        "{} fake {} in place where thieves look. Carbon watches them all the time and stops any program that opens one, the moment it does.",
-                        armed,
-                        if armed == 1 { "file is" } else { "files are" }
-                    ),
+                    Some(_) => format!("Guard is monitoring {armed} bait {} for unexpected access.",
+                        if armed == 1 { "type" } else { "types" }),
                 };
                 (
                     headline.to_owned(),
@@ -281,6 +286,8 @@ impl Screen {
         };
 
         Screen {
+            revision: 0,
+            read_only: state.read_only && state.connection == Connection::Connected,
             headline,
             detail,
             tone,
@@ -303,7 +310,7 @@ impl Screen {
 
 fn shield_view(shield: &ShieldInfo, now: u64) -> ShieldView {
     let (state, tone) = match &shield.state {
-        ShieldState::On => ("On. Sites on the lists you turned on do not load, in any app.".to_owned(), Tone::Good),
+        ShieldState::On => ("Filtering system DNS using your selected lists.".to_owned(), Tone::Good),
         ShieldState::Off => ("Off. Windows looks up sites the usual way.".to_owned(), Tone::Neutral),
         ShieldState::Limited(reason) => (reason.clone(), Tone::Warn),
         ShieldState::Failed(reason) => (reason.clone(), Tone::Bad),
@@ -458,17 +465,17 @@ fn catch_alert(c: &CatchInfo) -> CatchAlert {
         (true, true) => "Carbon froze it and cut it off from the internet.",
         (true, false) => "Carbon froze it.",
         (false, true) => "Carbon cut it off from the internet.",
-        (false, false) => "Carbon could not stop it in time.",
+        (false, false) => "Carbon has not confirmed a pause or network block.",
     };
     let mut detail = format!(
-        "It opened the {} bait, a fake file nothing honest ever opens. {done} Remove it, unless you opened that file yourself.",
+        "It opened the {} bait. {done} Check the program and its location before deciding.",
         c.bait
     );
     if let Some(note) = &c.note {
         detail.push(' ');
         detail.push_str(note);
     }
-    CatchAlert { id: c.id, title: format!("Carbon stopped {}", c.process), detail }
+    CatchAlert { id: c.id, title: format!("Review {}", c.process), detail }
 }
 
 fn catch_line(c: &CatchInfo, now: u64) -> CatchLine {
@@ -555,7 +562,7 @@ fn module_line(module: &carbon_client::ModuleHealth) -> ModuleLine {
         ModuleState::Stopped => ("Stopped".to_owned(), Tone::Warn),
         ModuleState::Failed { reason } => (capitalize(reason), Tone::Bad),
     };
-    ModuleLine { name: module.name.clone(), state, tone }
+    ModuleLine { id: module.id.clone(), name: module.name.clone(), state, tone }
 }
 
 fn capitalize(text: &str) -> String {
@@ -563,5 +570,27 @@ fn capitalize(text: &str) -> String {
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),
         None => String::new(),
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use carbon_client::{ServiceStatus, ModuleHealth};
+    #[test]
+    fn stopped_monitor_never_gets_a_healthy_headline() {
+        let state = AppState {
+            read_only: false, connection: Connection::Connected,
+            status: Some(ServiceStatus {
+                service_version: "test".into(), started_at: 1, protection: Protection::Protected,
+                modules: vec![ModuleHealth { id: "guard".into(), name: "Guard".into(), state: ModuleState::Stopped, summary: None }],
+            }),
+            baits: Some(vec![]), baits_checked_at: None, catches: None, shield: None, apps: None,
+        };
+        let screen = Screen::from_state(&state, 0);
+        assert!(!screen.watching);
+        assert_ne!(screen.tone, Tone::Good);
+        assert!(screen.detail.contains("not running"));
     }
 }
