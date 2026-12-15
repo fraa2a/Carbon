@@ -73,7 +73,7 @@ fn open_same(process: ProcessRef, access: PROCESS_ACCESS_RIGHTS) -> anyhow::Resu
     let handle = match open(process.pid, access | PROCESS_QUERY_LIMITED_INFORMATION) {
         Ok(handle) => handle,
         // Gone, or the id now belongs to something we may not open.
-        Err(e) if e.code() == windows::core::HRESULT::from_win32(87) => return Ok(None),
+        Err(e) if e.code() == windows::core::HRESULT::from_components(1, 7, 87) => return Ok(None),
         Err(_) if identify(process.pid).is_some_and(|now| now != process) => return Ok(None),
         Err(e) => return Err(e).context("Windows refused access to the program"),
     };

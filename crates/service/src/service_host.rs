@@ -130,28 +130,62 @@ pub fn install() -> Result<()> {
 pub fn uninstall() -> Result<()> {
     let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
         .context("cannot reach the service manager; run as administrator")?;
-    let service = manager
-        .open_service(
-            SERVICE_NAME,
-            ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::DELETE,
-        )
-        .context("the Carbon service is not installed")?;
-
-    if service.query_status()?.current_state != ServiceState::Stopped {
-        service.stop()?;
-        for _ in 0..50 {
-            if service.query_status()?.current_state == ServiceState::Stopped {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(100));
+    let service = match manager.open_service(
+        SERVICE_NAME,
+        ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::DELETE,
+    ) {
+        Ok(service) => Some(service),
+        Err(windows_service::Error::Winapi(e)) if e.raw_os_error() == Some(1060) => None,
+        Err(e) => return Err(e).context("cannot verify the service status"),
+    };
+    if let Some(service) = &service {
+        let state = service.query_status()?.current_state;
+        if !matches!(state, ServiceState::Stopped | ServiceState::StopPending) {
+            service.stop()?;
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while service.query_status()?.current_state != ServiceState::Stopped {
+            anyhow::ensure!(std::time::Instant::now() < deadline, "Carbon did not stop; recovery files and registration were retained");
+            std::thread::sleep(Duration::from_millis(200));
         }
     }
-    service.delete()?;
-    println!("Carbon service removed.");
-    // After the service stopped, so nothing replants while we remove.
-    let lifted = crate::modules::guard::remove_all_blocks()?;
-    let lifted = lifted + crate::modules::apps::remove_all_rules()?;
-    println!("Lifted {lifted} firewall blocks.");
-    crate::cli::restore_dns()?;
-    crate::cli::remove_all()
+
+    // Always try independent operations, even when SCM was removed by an
+    // earlier version. Preserve the recovery tools on any outstanding error.
+    check_cleanup([
+        ("pending decisions", crate::modules::guard::release_holds()),
+        ("catch rules", crate::modules::guard::remove_all_blocks().map(drop)),
+        ("app rules", crate::modules::apps::remove_all_rules().map(drop)),
+        ("DNS", crate::cli::restore_dns()),
+        ("baits", crate::cli::remove_all()),
+    ])?;
+    if let Some(service) = service {
+        service.delete()?;
+    }
+    println!("Carbon cleanup completed.");
+    Ok(())
+}
+
+fn check_cleanup<const N: usize>(steps: [(&str, Result<()>); N]) -> Result<()> {
+    let errors: Vec<_> = steps.into_iter().filter_map(|(name, result)| {
+        result.err().map(|e| format!("{name}: {e:#}"))
+    }).collect();
+    anyhow::ensure!(errors.is_empty(), "Cleanup pending, retry uninstall: {}", errors.join("; "));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reports_all_failures_without_losing_completed_steps() {
+        let error = check_cleanup([
+            ("one", Err(anyhow::anyhow!("first"))),
+            ("two", Ok(())),
+            ("three", Err(anyhow::anyhow!("third"))),
+        ]).unwrap_err().to_string();
+        assert!(error.contains("one: first") && error.contains("three: third"));
+        assert!(!error.contains("two"));
+        assert!(check_cleanup([("retry", Ok(()))]).is_ok());
+    }
 }
