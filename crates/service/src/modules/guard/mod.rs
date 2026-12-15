@@ -37,6 +37,9 @@ struct Shared {
     // Only the serialized blocking writer touches State. Reads use the
     // last committed view, never waiting on a filesystem or firewall call.
     state: Mutex<Option<State>>,
+    // One expensive decision operation at a time; it does not block the
+    // capture writer or the read-only view. Stop drains this gate first.
+    decisions: Mutex<()>,
     view: Mutex<Vec<CatchInfo>>,
     stopping: std::sync::atomic::AtomicBool,
     /// Kept alive while the service runs; dropping it stops the session.
@@ -132,7 +135,7 @@ impl Module for Guard {
     fn stop(&self) {
         self.shared.stopping.store(true, std::sync::atomic::Ordering::Release);
         drop(self.shared.trace.lock().expect("guard trace").take());
-        // Wait for the serialized writer before draining known owned holds.
+        let _decision = self.shared.decisions.lock().expect("decision gate");
         let mut slot = self.shared.state.lock().expect("guard writer");
         if let Some(mut state) = slot.take() {
             if let Err(e) = release_owned(&mut state.store, process::resume) {
@@ -146,7 +149,12 @@ impl Module for Guard {
     }
 
     fn review_needed(&self) -> bool {
-        self.shared.view.lock().expect("guard view").iter().any(|r| r.state == CatchState::Waiting)
+        self.shared
+            .view
+            .lock()
+            .expect("guard view")
+            .iter()
+            .any(|r| r.state == CatchState::Waiting)
     }
 
     fn summary(&self) -> Option<String> {
@@ -191,6 +199,15 @@ impl Shared {
             );
             return;
         };
+        if self
+            .state
+            .lock()
+            .expect("guard writer")
+            .as_ref()
+            .is_none_or(|s| s.caught.contains_key(&process))
+        {
+            return;
+        }
         let path = process::image_path(touch.pid);
         let sha256 = path.as_deref().and_then(file_sha256);
         let mut guard = self.state.lock().expect("guard writer");
@@ -285,6 +302,11 @@ impl Shared {
     }
 
     fn resolve(&self, id: u64, action: CatchAction) -> Outcome {
+        let Ok(_decision) = self.decisions.try_lock() else {
+            return Outcome::Error(ProtoError::Internal(
+                "Another decision is in progress. Please retry.".into(),
+            ));
+        };
         let mut guard = self.state.lock().expect("guard lock");
         let Some(state) = guard.as_mut() else {
             return Outcome::Error(ProtoError::Internal("the guard is not running".into()));
@@ -305,11 +327,16 @@ impl Shared {
             state.store.find_mut(id).expect("existing catch").decision_pending = previous;
             return Outcome::Error(ProtoError::Internal(format!("Cannot checkpoint decision: {e:#}")));
         }
-        let record = state.store.find_mut(id).expect("existing catch");
+        let mut working = state.store.find_mut(id).expect("existing catch").clone();
+        drop(guard);
         let result = match action {
-            CatchAction::Remove => remove(record),
-            CatchAction::Allow => allow(record),
+            CatchAction::Remove => remove(&mut working),
+            CatchAction::Allow => allow(&mut working),
         };
+        let mut guard = self.state.lock().expect("guard writer");
+        let state = guard.as_mut().expect("stop drains in-flight decisions");
+        let record = state.store.find_mut(id).expect("existing catch");
+        *record = working;
         if result.is_ok() {
             record.decision_pending = None;
             record.suspension_pending = false;
@@ -329,7 +356,7 @@ impl Shared {
             if !state.store.is_trusted(&trusted.path, trusted.sha256.as_deref()) {
                 state.store.trusted.push(trusted);
             }
-            lift_earlier_blocks(&mut state.store.records, &path);
+            lift_earlier_blocks(&mut state.store.records, &path, id);
         }
         let persisted = self.publish(state);
         let outcome = match result.and(persisted) {
@@ -454,8 +481,9 @@ fn allow(record: &mut Record) -> anyhow::Result<()> {
 /// An earlier catch of the same program, even one the user removed, keeps
 /// its firewall block. Once the user lets the program run, lift them all:
 /// otherwise it would run but stay offline.
-fn lift_earlier_blocks(records: &mut [Record], path: &str) {
-    let same_program = |r: &&mut Record| !r.filter_ids.is_empty() && r.info.path.eq_ignore_ascii_case(path);
+fn lift_earlier_blocks(records: &mut [Record], path: &str, before: u64) {
+    let same_program =
+        |r: &&mut Record| r.info.id < before && !r.filter_ids.is_empty() && r.info.path.eq_ignore_ascii_case(path);
     for record in records.iter_mut().filter(same_program) {
         match firewall::unblock(&record.filter_ids) {
             Ok(()) => {

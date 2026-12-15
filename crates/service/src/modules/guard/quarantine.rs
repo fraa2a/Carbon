@@ -8,6 +8,7 @@ use anyhow::Context;
 use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
+use std::time::Instant;
 
 // Keep the existing on-disk format for previously quarantined files.
 const KEY: u8 = 0xA5;
@@ -23,12 +24,12 @@ const BUDGET: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Bound the working set, including while processing old records. Hash
 /// plaintext both ways, so we can reconcile an interrupted move by content.
-fn stream(path: &Path, encoded: bool, output: Option<&mut File>) -> anyhow::Result<String> {
+fn stream(path: &Path, encoded: bool, output: Option<&mut File>, start: Instant) -> anyhow::Result<String> {
     let mut source = File::open(path)?;
     let mut bytes = vec![0u8; CHUNK];
     let mut hash = Sha256::new();
     let mut output = output;
-    let start = std::time::Instant::now();
+
     loop {
         anyhow::ensure!(start.elapsed() < BUDGET, "File operation timed out; retry later");
         let n = source.read(&mut bytes)?;
@@ -51,7 +52,7 @@ fn stream(path: &Path, encoded: bool, output: Option<&mut File>) -> anyhow::Resu
 }
 
 pub fn digest(path: &Path) -> anyhow::Result<String> {
-    stream(path, false, None)
+    stream(path, false, None, Instant::now())
 }
 
 struct Staging(PathBuf);
@@ -64,12 +65,13 @@ impl Drop for Staging {
 /// Publish complete bytes in the target directory without replacing a new file.
 /// A filesystem lacking hard links fails closed, leaving the source untouched.
 fn transfer(source: &Path, target: &Path, restoring: bool, expected: Option<&str>) -> anyhow::Result<()> {
+    let start = Instant::now();
     let dir = target.parent().context("missing target directory")?;
     std::fs::create_dir_all(dir)?;
     if !source.try_exists()? {
         // Retry after unlink but before the history was saved.
         anyhow::ensure!(
-            expected.is_some_and(|sha| stream(target, !restoring, None).as_deref().ok() == Some(sha)),
+            expected.is_some_and(|sha| stream(target, !restoring, None, start).as_deref().ok() == Some(sha)),
             "Cannot verify the completed move; original is missing"
         );
         return Ok(());
@@ -79,20 +81,20 @@ fn transfer(source: &Path, target: &Path, restoring: bool, expected: Option<&str
     let partial = dir.join(format!(".carbon-{}.part", hex::encode(random)));
     let mut file = OpenOptions::new().write(true).create_new(true).open(&partial)?;
     let staged = Staging(partial);
-    let hash = stream(source, restoring, Some(&mut file))?;
+    let hash = stream(source, restoring, Some(&mut file), start)?;
     anyhow::ensure!(
         expected.is_none_or(|sha| sha == hash),
         "File changed; kept both locations untouched"
     );
     file.sync_all()?;
     drop(file);
-    anyhow::ensure!(stream(&staged.0, !restoring, None)? == hash, "Incomplete copy");
+    anyhow::ensure!(stream(&staged.0, !restoring, None, start)? == hash, "Incomplete copy");
     match std::fs::hard_link(&staged.0, target) {
         Ok(()) => (),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
             // Complete the cleanup only for an identical, verified copy.
             anyhow::ensure!(
-                stream(target, !restoring, None)? == hash,
+                stream(target, !restoring, None, start)? == hash,
                 "Destination already exists with different contents"
             );
         }
@@ -104,7 +106,7 @@ fn transfer(source: &Path, target: &Path, restoring: bool, expected: Option<&str
             break;
         }
         anyhow::ensure!(
-            stream(source, restoring, None)? == hash,
+            stream(source, restoring, None, start)? == hash,
             "Source changed; both copies kept"
         );
         match std::fs::remove_file(source) {
