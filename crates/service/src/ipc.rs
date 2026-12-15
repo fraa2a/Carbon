@@ -134,6 +134,9 @@ async fn serve_client(role: Role, pipe: NamedPipeServer, context: ModuleContext)
 }
 
 async fn answer(role: Role, request: Request, introduced: &mut bool, context: &ModuleContext) -> Outcome {
+    if context.stopping.load(std::sync::atomic::Ordering::Acquire) {
+        return Outcome::Error(ProtoError::Internal("The service is stopping".into()));
+    }
     if !role.accepts(&request) {
         return Outcome::Error(ProtoError::Invalid("Administrator access required.".into()));
     }
@@ -227,6 +230,7 @@ mod tests {
         let status = ServiceStatus {
             service_version: "test".into(),
             started_at: 1,
+            review_needed: false,
             protection: Protection::AtRisk,
             modules: vec![ModuleHealth {
                 id: "guard".into(),

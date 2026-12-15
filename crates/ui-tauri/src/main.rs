@@ -25,6 +25,7 @@ const CLOCK_TICK: Duration = Duration::from_secs(15);
 
 /// The newest catch already shown, so the window comes up once per catch.
 static LAST_CATCH: AtomicI64 = AtomicI64::new(-1);
+static REVIEW_NOTICE: AtomicBool = AtomicBool::new(false);
 
 /// The tray icon is up, so closing the window only hides it.
 static TRAY_READY: AtomicBool = AtomicBool::new(false);
@@ -129,7 +130,9 @@ fn on_state(app: &AppHandle, latest: &Mutex<Latest>, state: &AppState) {
     let _ = app.emit("screen", &screen);
     // A new program waiting for a decision brings the window up, even from
     // the tray. The page switches to Home on its own.
-    if catch >= 0 && LAST_CATCH.swap(catch, Ordering::Relaxed) != catch {
+    let review = screen.read_only && screen.review_needed;
+    let new_review = !REVIEW_NOTICE.swap(review, Ordering::Relaxed) && review;
+    if new_review || (catch >= 0 && LAST_CATCH.swap(catch, Ordering::Relaxed) != catch) {
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || shell::bring_up(&handle));
     }

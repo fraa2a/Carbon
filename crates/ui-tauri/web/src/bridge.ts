@@ -61,6 +61,7 @@ type AppRow = {
 export type Snapshot = {
   revision: number;
   read_only: boolean;
+  review_needed: boolean;
   headline: string;
   detail: string;
   tone: Tone;

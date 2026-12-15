@@ -246,3 +246,58 @@ test("service errors never become success toasts", async ({ page }) => {
   await expect(page.getByText("Error: Check unavailable")).toBeVisible();
   await expect(page.getByText("Bait check complete")).toHaveCount(0);
 });
+test("a redacted notice still takes the user to the overview", async ({
+  page,
+}) => {
+  const health = {
+    ...base,
+    read_only: true,
+    review_needed: false,
+    apps: null,
+    shield: null,
+    baits: null,
+    round: null,
+  };
+  await load(page, health);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.evaluate(
+    (s) =>
+      window.emit({
+        ...s,
+        revision: 2,
+        review_needed: true,
+        headline: "Review needed",
+        tone: "bad",
+        detail: "A program needs review.",
+      }),
+    health,
+  );
+  await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Review needed" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Remove", exact: true }),
+  ).toHaveCount(0);
+});
+test("duplicate clicks cannot enqueue another check while the first is pending", async ({
+  page,
+}) => {
+  await load(page);
+  await page.evaluate(() => {
+    const invoke = window.__TAURI__.core.invoke;
+    window.__TAURI__.core.invoke = async (key, args) => {
+      if (key !== "send") return invoke(key, args);
+      window.sent.push(args.request);
+      await new Promise((resolve) => (window.release = resolve));
+    };
+  });
+  const check = page.getByRole("button", { name: "Check now" });
+  await check.click();
+  await expect(page.getByRole("button", { name: "Checking" })).toBeDisabled();
+  await page.evaluate(() => window.release());
+  await expect(check).toBeEnabled();
+  expect(await page.evaluate(() => window.sent)).toEqual([
+    { type: "check_baits" },
+  ]);
+});

@@ -60,6 +60,7 @@ impl StatusHub {
         ServiceStatus {
             service_version: env!("CARGO_PKG_VERSION").into(),
             started_at: self.inner.started_at,
+            review_needed: self.inner.modules.iter().any(|m| m.review_needed()),
             protection: Protection::from_modules(&modules),
             modules,
         }
@@ -77,8 +78,8 @@ impl StatusHub {
     /// Sends the snapshot to every subscriber, but only when it differs from
     /// the last one sent. Modules call this after any change in health.
     pub fn publish_if_changed(&self) {
-        let snapshot = self.snapshot();
         let mut last = self.inner.last_sent.lock().expect("status lock poisoned");
+        let snapshot = self.snapshot();
         if last.as_ref() != Some(&snapshot) {
             *last = Some(snapshot.clone());
             // No subscribers is normal: no front end is open.

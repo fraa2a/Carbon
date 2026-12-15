@@ -42,6 +42,7 @@ pub enum Mark {
 pub struct Screen {
     pub revision: u64,
     pub read_only: bool,
+    pub review_needed: bool,
     pub headline: String,
     pub detail: String,
     pub tone: Tone,
@@ -247,7 +248,7 @@ impl Screen {
             ),
             (Connection::Connected, Some(status)) => {
                 let (headline, tone) = match status.protection {
-                    _ if waiting > 0 => ("Review needed", Tone::Bad),
+                    _ if waiting > 0 || status.review_needed => ("Review needed", Tone::Bad),
                     Protection::Protected if !watching => ("Partly protected", Tone::Warn),
                     Protection::Protected if !state.read_only && baits.is_none() => ("Checking protection", Tone::Neutral),
                     Protection::Protected if !state.read_only && armed == 0 => ("No active baits", Tone::Warn),
@@ -260,6 +261,7 @@ impl Screen {
                 };
                 let detail = match baits {
                     _ if !watching => "Live file monitoring is not running. Review the service checks below.".to_owned(),
+                    _ if state.read_only && status.review_needed => "A program needs review. Quit the tray app and open Carbon as administrator to decide.".into(),
                     _ if state.read_only => "Health overview only. Open Carbon as an administrator to review activity and make changes.".to_owned(),
                     None => "Getting the baits ready.".to_owned(),
                     Some(_) if armed == 0 => "No baits are in place yet.".to_owned(),
@@ -287,6 +289,7 @@ impl Screen {
 
         Screen {
             revision: 0,
+            review_needed: state.status.as_ref().is_some_and(|s| s.review_needed),
             read_only: state.read_only && state.connection == Connection::Connected,
             headline,
             detail,
@@ -583,7 +586,7 @@ mod tests {
         let state = AppState {
             read_only: false, connection: Connection::Connected,
             status: Some(ServiceStatus {
-                service_version: "test".into(), started_at: 1, protection: Protection::Protected,
+                service_version: "test".into(), started_at: 1, review_needed: false, protection: Protection::Protected,
                 modules: vec![ModuleHealth { id: "guard".into(), name: "Guard".into(), state: ModuleState::Stopped, summary: None }],
             }),
             baits: Some(vec![]), baits_checked_at: None, catches: None, shield: None, apps: None,

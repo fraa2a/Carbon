@@ -86,10 +86,11 @@ function App() {
   const content = useRef<HTMLElement>(null);
   const prev = useRef<number | null>(null);
   useEffect(() => {
-    const id = s?.catch_alert?.id ?? null;
+    const id =
+      s?.catch_alert?.id ?? (s?.read_only && s.review_needed ? -1 : null);
     if (id !== null && prev.current !== id) go("Overview");
     prev.current = id;
-  }, [s?.catch_alert?.id]);
+  }, [s?.catch_alert?.id, s?.read_only, s?.review_needed]);
   useEffect(() => {
     content.current?.scrollTo(0, 0);
   }, [page]);

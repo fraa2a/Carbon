@@ -145,6 +145,10 @@ impl Module for Guard {
         *self.shared.health.lock().expect("guard health") = Some(ModuleState::Stopped);
     }
 
+    fn review_needed(&self) -> bool {
+        self.shared.view.lock().expect("guard view").iter().any(|r| r.state == CatchState::Waiting)
+    }
+
     fn summary(&self) -> Option<String> {
         let view = self.shared.view.lock().expect("guard view");
         let waiting = view.iter().filter(|r| r.state == CatchState::Waiting).count();
@@ -296,8 +300,9 @@ impl Shared {
                 "Finish the pending decision before switching actions".into(),
             ));
         }
-        record.decision_pending = Some(action);
+        let previous = record.decision_pending.replace(action);
         if let Err(e) = state.store.save(&store_path()) {
+            state.store.find_mut(id).expect("existing catch").decision_pending = previous;
             return Outcome::Error(ProtoError::Internal(format!("Cannot checkpoint decision: {e:#}")));
         }
         let record = state.store.find_mut(id).expect("existing catch");
@@ -310,6 +315,9 @@ impl Shared {
             record.suspension_pending = false;
         }
         if let Err(e) = &result {
+            if action == CatchAction::Remove && !quarantine_dir().join(format!("{id}.quarantined")).exists() {
+                record.decision_pending = None;
+            }
             tracing::error!(catch = id, "{action:?} failed: {e:#}");
             record.info.note = Some(format!("{e:#}."));
         } else if action == CatchAction::Allow && record.sha256.is_some() && !record.info.path.is_empty() {

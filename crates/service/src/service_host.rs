@@ -152,6 +152,7 @@ pub fn uninstall() -> Result<()> {
 
     // Always try independent operations, even when SCM was removed by an
     // earlier version. Preserve the recovery tools on any outstanding error.
+    let _writer = logging::claim_writer()?;
     check_cleanup([
         ("pending decisions", crate::modules::guard::release_holds()),
         ("catch rules", crate::modules::guard::remove_all_blocks().map(drop)),

@@ -36,3 +36,14 @@ pub fn data_dir() -> PathBuf {
     let base = std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into());
     PathBuf::from(base).join("Carbon")
 }
+
+
+/// Keep maintenance CLI writers out of a running service's recovery journal.
+pub fn claim_writer() -> anyhow::Result<fs::File> {
+    let dir = data_dir();
+    fs::create_dir_all(&dir)?;
+    let lease = OpenOptions::new().create(true).truncate(false).read(true).write(true)
+        .open(dir.join("writer.lock"))?;
+    lease.try_lock().map_err(|e| anyhow::anyhow!("Cannot acquire Carbon state. Stop the service and retry: {e}"))?;
+    Ok(lease)
+}

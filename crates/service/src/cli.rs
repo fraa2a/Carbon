@@ -11,8 +11,8 @@ use crate::modules::baits::{self, Engine, catalog, system};
 pub fn baits(action: Option<&str>) -> Result<()> {
     match action {
         Some("plan") => plan(),
-        Some("check") => check(),
-        Some("remove-all") => remove_all(),
+        Some("check") => { let _writer = crate::logging::claim_writer()?; check() },
+        Some("remove-all") => { let _writer = crate::logging::claim_writer()?; remove_all() },
         Some("watch") => watch(),
         _ => bail!("use `baits plan`, `baits check`, `baits watch` or `baits remove-all`"),
     }
@@ -81,7 +81,7 @@ pub fn remove_all() -> Result<()> {
 
 pub fn shield(action: Option<&str>) -> Result<()> {
     match action {
-        Some("restore") => restore_dns(),
+        Some("restore") => { let _writer = crate::logging::claim_writer()?; restore_dns() },
         _ => bail!("use `shield restore`"),
     }
 }
