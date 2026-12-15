@@ -8,6 +8,7 @@
 
 mod adapters;
 mod filter;
+mod gate;
 pub mod lists;
 pub mod names;
 mod server;
@@ -93,18 +94,13 @@ impl Settings {
         }
     }
 
-    fn save(&self) {
+    fn save(&self) -> anyhow::Result<()> {
         let path = Self::path();
-        let result = (|| -> anyhow::Result<()> {
-            std::fs::create_dir_all(path.parent().context("no data folder")?)?;
-            let partial = path.with_extension("part");
-            std::fs::write(&partial, serde_json::to_vec_pretty(self)?)?;
-            std::fs::rename(&partial, &path)?;
-            Ok(())
-        })();
-        if let Err(e) = result {
-            tracing::error!("cannot save the site blocker settings: {e:#}");
-        }
+        std::fs::create_dir_all(path.parent().context("no data folder")?)?;
+        let partial = path.with_extension("part");
+        std::fs::write(&partial, serde_json::to_vec_pretty(self)?)?;
+        std::fs::rename(&partial, &path)?;
+        Ok(())
     }
 }
 
@@ -116,6 +112,9 @@ pub struct Shield {
 #[derive(Default)]
 struct Shared {
     inner: Mutex<Option<Inner>>,
+    adapters: gate::AdapterGate,
+    writes: Mutex<()>,
+    lists: tokio::sync::Mutex<()>,
 }
 
 struct Inner {
@@ -130,6 +129,7 @@ struct Inner {
     /// `Ok(v6)` once port 53 is open, with whether IPv6 is served too.
     serving: Result<bool, String>,
     adapters_error: Option<String>,
+    adapters_ready: bool,
     starting: bool,
     context: ModuleContext,
     changed: Arc<AtomicBool>,
@@ -187,6 +187,7 @@ impl Module for Shield {
             list_errors: BTreeMap::new(),
             serving: serving.map_err(|e| format!("{e:#}")),
             adapters_error: None,
+            adapters_ready: false,
             starting: true,
             context,
             changed,
@@ -194,8 +195,12 @@ impl Module for Shield {
 
         let shared = self.shared.clone();
         tokio::spawn(async move {
+            // Restore an earlier run's settings promptly, even if downloads stall.
+            if shared.with(|i| !i.settings.enabled || i.serving.is_err()) == Some(true) {
+                let _ = shared.sync_adapters(None).await;
+            }
             shared.sync_lists().await;
-            shared.sync_adapters().await;
+            let _ = shared.sync_adapters(None).await;
             shared.with(|inner| inner.starting = false);
             shared.publish();
             let mut adapters_tick = tokio::time::interval(ADAPTER_INTERVAL);
@@ -207,7 +212,7 @@ impl Module for Shield {
             missing_tick.tick().await;
             loop {
                 tokio::select! {
-                    _ = adapters_tick.tick() => shared.sync_adapters().await,
+                    _ = adapters_tick.tick() => { let _ = shared.sync_adapters(None).await; },
                     _ = lists_tick.tick() => shared.sync_lists().await,
                     _ = missing_tick.tick() => {
                         if shared.with(|inner| !missing_lists(inner).is_empty()) == Some(true) {
@@ -239,14 +244,15 @@ impl Module for Shield {
     }
 
     fn stop(&self) {
-        let serving = self.shared.with(|inner| inner.serving.is_ok()).unwrap_or(false);
-        if serving && adapters_allowed() {
-            match adapters::give_back() {
-                Ok(count) => tracing::info!("gave the DNS back to {count} adapters"),
-                Err(e) => tracing::error!("{e:#}"),
+        self.shared.adapters.close(|| {
+            if adapters_allowed() {
+                match adapters::give_back() {
+                    Ok(count) => tracing::info!("gave the DNS back to {count} adapters"),
+                    Err(e) => tracing::error!("DNS recovery pending: {e:#}"),
+                }
+                adapters::forget_cached_answers();
             }
-            adapters::forget_cached_answers();
-        }
+        });
         self.shared.save();
     }
 
@@ -254,9 +260,9 @@ impl Module for Shield {
         let state = self.shared.with(|inner| (inner.starting, state(inner)));
         match state {
             None => ModuleState::Stopped,
-            Some((true, ShieldState::On | ShieldState::Limited(_))) => {
-                ModuleState::Degraded { reason: "Getting the lists ready".into() }
-            }
+            Some((true, ShieldState::On | ShieldState::Limited(_))) => ModuleState::Degraded {
+                reason: "Getting the lists ready".into(),
+            },
             Some((_, ShieldState::Off)) => ModuleState::Stopped,
             Some((_, ShieldState::On)) => ModuleState::Running,
             Some((_, ShieldState::Limited(reason))) => ModuleState::Degraded { reason },
@@ -279,10 +285,8 @@ impl Module for Shield {
         let reply: Reply = match request.clone() {
             Request::GetShield => Box::pin(async move { shared.info_outcome() }),
             Request::SetShieldEnabled { enabled } => Box::pin(async move {
-                shared.change(|settings| settings.enabled = enabled);
-                shared.sync_adapters().await;
-                if enabled {
-                    shared.sync_lists().await;
+                if let Err(e) = shared.sync_adapters(Some(enabled)).await {
+                    return Outcome::Error(ProtoError::Internal(format!("DNS change incomplete: {e:#}")));
                 }
                 shared.publish();
                 shared.info_outcome()
@@ -291,9 +295,11 @@ impl Module for Shield {
                 let Some(spec) = lists::find(&id) else {
                     return Outcome::Error(ProtoError::NotFound(format!("no list called `{id}`")));
                 };
-                shared.change(|settings| {
+                if let Err(e) = shared.change(|settings| {
                     settings.lists.insert(spec.id.to_owned(), enabled);
-                });
+                }) {
+                    return Outcome::Error(ProtoError::Internal(e.to_string()));
+                }
                 shared.sync_lists().await;
                 shared.publish();
                 shared.info_outcome()
@@ -302,7 +308,9 @@ impl Module for Shield {
                 let Some(spec) = upstream::find(&id) else {
                     return Outcome::Error(ProtoError::NotFound(format!("no resolver called `{id}`")));
                 };
-                shared.change(|settings| settings.resolver = spec.id.to_owned());
+                if let Err(e) = shared.change(|settings| settings.resolver = spec.id.to_owned()) {
+                    return Outcome::Error(ProtoError::Internal(e.to_string()));
+                }
                 shared.with(|inner| inner.upstream.choose(spec));
                 forget_cached_answers().await;
                 shared.publish();
@@ -312,13 +320,15 @@ impl Module for Shield {
                 let Some(domain) = clean_domain(&domain) else {
                     return Outcome::Error(ProtoError::Invalid(format!("`{domain}` is not a site name")));
                 };
-                shared.change(|settings| {
+                if let Err(e) = shared.change(|settings| {
                     settings.allowed.retain(|site| *site != domain);
                     if allowed {
                         settings.allowed.push(domain.clone());
                         settings.allowed.sort();
                     }
-                });
+                }) {
+                    return Outcome::Error(ProtoError::Internal(e.to_string()));
+                }
                 shared.with(|inner| {
                     inner.filter.set_allowed(inner.settings.allowed.clone());
                     if allowed {
@@ -342,19 +352,37 @@ impl Shared {
     }
 
     /// Changes the settings and saves them.
-    fn change(&self, f: impl FnOnce(&mut Settings)) {
-        self.with(|inner| f(&mut inner.settings));
-        self.save();
+    fn change(&self, f: impl FnOnce(&mut Settings)) -> anyhow::Result<()> {
+        let _writer = self.writes.lock().expect("settings writer");
+        let mut next = self
+            .with(|inner| Settings {
+                stats: inner.stats.lock().expect("stats lock").clone(),
+                ..inner.settings.clone()
+            })
+            .context("Site blocker not running")?;
+        f(&mut next);
+        next.save()?;
+        self.with(|inner| {
+            if inner.settings.enabled != next.enabled {
+                inner.adapters_ready = false;
+                inner.adapters_error = None;
+            }
+            inner.settings = next;
+        });
+        Ok(())
     }
 
     /// Saves the settings with today's live counts.
     fn save(&self) {
+        let _writer = self.writes.lock().expect("settings writer");
         let snapshot = self.with(|inner| Settings {
             stats: inner.stats.lock().expect("stats lock").clone(),
             ..inner.settings.clone()
         });
         if let Some(settings) = snapshot {
-            settings.save();
+            if let Err(e) = settings.save() {
+                tracing::error!("Cannot save Shield: {e:#}");
+            }
         }
     }
 
@@ -368,49 +396,74 @@ impl Shared {
     /// Tells every front end, then refreshes the service status. The status
     /// asks this module for its summary, so the lock must be free by then.
     fn publish(&self) {
-        let Some((shield, context)) = self.with(|inner| (info(inner), inner.context.clone())) else { return };
+        let Some((shield, context)) = self.with(|inner| (info(inner), inner.context.clone())) else {
+            return;
+        };
         let _ = context.events.send(Event::ShieldChanged { shield });
         context.status.publish_if_changed();
     }
 
     /// Points the adapters at Carbon while the blocker is on and serving,
     /// and gives them back otherwise.
-    async fn sync_adapters(&self) {
-        if !adapters_allowed() {
-            return;
-        }
-        let Some((take, v6)) = self.with(|inner| match inner.serving {
-            Ok(v6) => (inner.settings.enabled, v6),
-            Err(_) => (false, false),
-        }) else {
-            return;
-        };
-        let result = tokio::task::spawn_blocking(move || {
-            let count = if take { adapters::take_over(v6) } else { adapters::give_back() }?;
-            if count > 0 {
-                adapters::forget_cached_answers();
-            }
-            Ok::<_, anyhow::Error>(count)
+    async fn sync_adapters(self: &Arc<Self>, desired: Option<bool>) -> anyhow::Result<()> {
+        let worker = self.clone();
+        tokio::task::spawn_blocking(move || {
+            worker
+                .adapters
+                .run(|| {
+                    if let Some(enabled) = desired {
+                        worker.change(|settings| settings.enabled = enabled)?;
+                    }
+                    let (enabled, serving) = worker
+                        .with(|i| (i.settings.enabled, i.serving.clone()))
+                        .context("Site blocker not running")?;
+                    let result = (|| {
+                        if !adapters_allowed() {
+                            anyhow::ensure!(!enabled, "Adapter management is disabled");
+                            return Ok(());
+                        }
+                        if let (true, Ok(v6)) = (enabled, &serving) {
+                            adapters::take_over(*v6)?;
+                        } else {
+                            adapters::give_back()?;
+                            if enabled {
+                                anyhow::bail!("DNS listener unavailable");
+                            }
+                        }
+                        Ok::<_, anyhow::Error>(())
+                    })();
+                    if desired.is_some() || result.is_err() {
+                        adapters::forget_cached_answers();
+                    }
+                    let error = result.as_ref().err().map(|e| format!("{e:#}"));
+                    let changed = worker.with(|inner| {
+                        let changed = !inner.adapters_ready || inner.adapters_error != error;
+                        inner.adapters_ready = result.is_ok();
+                        inner.adapters_error = error;
+                        changed
+                    });
+                    if changed == Some(true) || desired.is_some() {
+                        worker.publish();
+                    }
+                    result
+                })
+                .context("Service is stopping")?
         })
-        .await
-        .unwrap_or_else(|e| Err(anyhow::anyhow!("the adapter change crashed: {e}")));
-        let error = result.err().map(|e| {
-            tracing::error!("{e:#}");
-            format!("{e:#}")
-        });
-        let changed = self.with(|inner| std::mem::replace(&mut inner.adapters_error, error.clone()) != error);
-        if changed == Some(true) {
-            self.publish();
-        }
+        .await?
     }
 
     /// Loads or downloads every list that is turned on and missing or out of
     /// date, and drops the ones turned off.
     async fn sync_lists(&self) {
+        let _refresh = self.lists.lock().await;
         let Some((wanted, client)) = self.with(|inner| {
             let settings = &inner.settings;
-            inner.loaded.retain(|id, _| lists::find(id).is_some_and(|spec| settings.list_enabled(spec)));
-            inner.list_errors.retain(|id, _| lists::find(id).is_some_and(|spec| settings.list_enabled(spec)));
+            inner
+                .loaded
+                .retain(|id, _| lists::find(id).is_some_and(|spec| settings.list_enabled(spec)));
+            inner
+                .list_errors
+                .retain(|id, _| lists::find(id).is_some_and(|spec| settings.list_enabled(spec)));
             let wanted: Vec<&'static lists::ListSpec> = lists::ALL
                 .iter()
                 .filter(|spec| settings.list_enabled(spec))
@@ -423,9 +476,7 @@ impl Shared {
 
         for spec in wanted {
             let loaded = self.with(|inner| inner.loaded.contains_key(spec.id)).unwrap_or(false);
-            if !loaded
-                && let Ok(Some(list)) = tokio::task::spawn_blocking(move || spec.load_cached()).await
-            {
+            if !loaded && let Ok(Some(list)) = tokio::task::spawn_blocking(move || spec.load_cached()).await {
                 let fresh = !list.is_stale();
                 self.with(|inner| inner.loaded.insert(spec.id, Arc::new(list)));
                 self.rebuild_filter();
@@ -470,14 +521,23 @@ async fn forget_cached_answers() {
 }
 
 fn state(inner: &Inner) -> ShieldState {
+    if let Some(e) = &inner.adapters_error {
+        return ShieldState::Failed(format!("DNS change incomplete: {e}."));
+    }
+    if !inner.adapters_ready {
+        return ShieldState::Limited("Waiting for Windows to confirm network settings.".into());
+    }
     if !inner.settings.enabled {
         return ShieldState::Off;
     }
     if let Err(e) = &inner.serving {
         return ShieldState::Failed(format!("Carbon cannot filter sites: {e}."));
     }
-    if let Some(e) = &inner.adapters_error {
-        return ShieldState::Failed(format!("Windows would not let Carbon filter sites: {e}."));
+    if inner.starting {
+        return ShieldState::Limited("Preparing filter lists.".into());
+    }
+    if !lists::ALL.iter().any(|spec| inner.settings.list_enabled(spec)) {
+        return ShieldState::Limited("No filter lists selected.".into());
     }
     let missing = missing_lists(inner);
     if !inner.starting && !missing.is_empty() {
@@ -567,7 +627,10 @@ mod tests {
 
     #[test]
     fn pasted_addresses_become_site_names() {
-        assert_eq!(clean_domain(" https://Ads.Example.com/page?x=1 ").as_deref(), Some("ads.example.com"));
+        assert_eq!(
+            clean_domain(" https://Ads.Example.com/page?x=1 ").as_deref(),
+            Some("ads.example.com")
+        );
         assert_eq!(clean_domain("example.com:443").as_deref(), Some("example.com"));
         assert_eq!(clean_domain("*.example.com.").as_deref(), Some("example.com"));
         assert_eq!(clean_domain("not a site"), None);
