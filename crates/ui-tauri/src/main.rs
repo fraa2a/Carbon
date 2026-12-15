@@ -9,6 +9,7 @@
 #![windows_subsystem = "windows"]
 
 mod shell;
+mod tray_exit;
 mod view;
 
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};

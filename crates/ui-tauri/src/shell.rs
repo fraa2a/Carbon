@@ -1,6 +1,9 @@
 //! What ties the window to Windows: the tray icon, one window per user,
 //! opening in the tray at sign-in, and the window frame.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -11,7 +14,13 @@ use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute,
 };
 use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForSingleObject};
-use windows::core::w;
+use windows::Win32::UI::WindowsAndMessaging::{
+    IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_YESNO, MessageBoxW,
+};
+use windows::core::{HSTRING, w};
+use windows_service::service::{ServiceAccess, ServiceExitCode, ServiceState};
+use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
+use crate::tray_exit::{Readiness, confirmed_exit};
 use winreg::RegKey;
 use winreg::enums::HKEY_CURRENT_USER;
 
@@ -23,12 +32,15 @@ const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE: &str = "Carbon";
 const TRAY_ID: &str = "carbon";
 
-/// Puts Carbon in the tray: a left click opens the window, the menu also
-/// closes the app (the service keeps protecting).
+static EXIT_PENDING: AtomicBool = AtomicBool::new(false);
+
+/// Ordinary exit never touches the service. Stopping protection is a separate
+/// native-only action, not an IPC command available to the webview.
 pub fn start_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
     let open = MenuItem::with_id(app, "open", "Open Carbon", true, None::<&str>)?;
     let exit = MenuItem::with_id(app, "exit", "Close the app (protection keeps running)", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &exit])?;
+    let stop = MenuItem::with_id(app, "stop-and-exit", "Stop service and exit…", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &exit, &stop])?;
     TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("Carbon")
         .icon(icon(Tone::Neutral))
@@ -36,7 +48,8 @@ pub fn start_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open" => bring_up(app),
-            "exit" => app.exit(0),
+            "exit" if !EXIT_PENDING.load(Ordering::Acquire) => app.exit(0),
+            "stop-and-exit" => request_service_exit(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -45,6 +58,90 @@ pub fn start_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
             }
         })
         .build(app)
+}
+
+fn exit_readiness(app: &AppHandle) -> Readiness {
+    use carbon_client::{CatchState, Connection};
+    let shared = app.state::<crate::Shared>();
+    let Ok(latest) = shared.latest.lock() else { return Readiness::ManagementRequired };
+    let Some(state) = latest.state.as_ref() else { return Readiness::ManagementRequired };
+    let (Some(status), Some(catches)) = (&state.status, &state.catches) else {
+        return Readiness::ManagementRequired;
+    };
+    if state.read_only || state.connection != Connection::Connected {
+        Readiness::ManagementRequired
+    } else if status.review_needed || catches.iter().any(|entry| entry.state == CatchState::Waiting) {
+        Readiness::ReviewRequired
+    } else {
+        Readiness::Ready
+    }
+}
+
+fn request_service_exit(app: &AppHandle) {
+    if EXIT_PENDING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = confirmed_exit(
+            || exit_readiness(&handle),
+            || {
+                // SAFETY: native modal confirmation, static strings, no borrowed window.
+                // No is the default. Dismissal or failure is never confirmation.
+                unsafe {
+                    MessageBoxW(
+                        None,
+                        w!("Stop the Carbon service and exit the app?\n\nLive monitoring and DNS filtering will stop for everyone on this PC. Protection will stay off until the service starts again."),
+                        w!("Carbon — stop protection?"),
+                        MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING | MB_SETFOREGROUND,
+                    ) == IDYES
+                }
+            },
+            stop_carbon_service,
+        );
+        match result {
+            Ok(true) => handle.exit(0),
+            Ok(false) => {}
+            Err(message) => {
+                // SAFETY: the string stays alive until the dialog returns.
+                unsafe {
+                    MessageBoxW(None, &HSTRING::from(message), w!("Carbon — app kept open"), MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+                }
+            }
+        }
+        EXIT_PENDING.store(false, Ordering::Release);
+    });
+}
+
+/// Only our installed service, with the caller's existing Windows rights.
+/// Never change startup policy, elevate, force-terminate or uninstall it.
+fn stop_carbon_service() -> Result<(), &'static str> {
+    let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+        .map_err(|_| "Cannot connect to the Windows service manager.")?;
+    let service = manager.open_service("Carbon", ServiceAccess::STOP | ServiceAccess::QUERY_STATUS)
+        .map_err(|_| "Cannot manage the Carbon service. Check the installation and administrator permissions.")?;
+    let status = || service.query_status().map_err(|_| "Windows could not verify the Carbon service state.");
+    let mut current = status()?;
+    if current.current_state == ServiceState::Running {
+        service.stop().map_err(|_| "Windows rejected the request to stop Carbon. Check the service status.")?;
+    } else if !matches!(current.current_state, ServiceState::Stopped | ServiceState::StopPending) {
+        return Err("The Carbon service is changing state. Try again when it is running.");
+    }
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        current = status()?;
+        if current.current_state == ServiceState::Stopped {
+            return if current.exit_code == ServiceExitCode::NO_ERROR {
+                Ok(())
+            } else {
+                Err("Carbon reported a shutdown error. Check the service logs before continuing.")
+            };
+        }
+        if Instant::now() >= deadline {
+            return Err("Windows has not confirmed that Carbon stopped. Check the service status.");
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
 }
 
 /// Shows the main window, restored and in front.

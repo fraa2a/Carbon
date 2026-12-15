@@ -121,7 +121,13 @@ UDP traffic is not listed yet.
 Tray icon (coloured after the home screen's state), one window per user (a
 second launch shows the first window), and the sign-in entry
 `carbon.exe --tray` that starts hidden in the tray. A new catch brings the
-window up.
+window up. The overview keeps recent detections and pending decisions in focus;
+module diagnostics live in Settings. Closing the app leaves protection running.
+The separate native tray action **Stop service and exit…** requires a management
+session, no pending decisions, explicit confirmation and Windows permission
+to stop Carbon. It leaves the app open on cancellation or an unverified stop.
+There is no webview or service-protocol command for this action. It changes
+neither installation nor automatic startup policy.
 
 ## Test package (`installer/`)
 
