@@ -4,7 +4,7 @@
 use std::ffi::c_void;
 
 use anyhow::Context;
-use carbon_proto::io::{read_frame, write_frame};
+use carbon_proto::io::{FrameReader, write_frame};
 use carbon_proto::{
     ClientMessage, Event, Outcome, PIPE_NAME, PROTOCOL_VERSION, ProtoError, Request, Response,
     ServerMessage,
@@ -69,12 +69,13 @@ fn create_instance(security: &PipeSecurity, first: bool) -> std::io::Result<Name
 async fn serve_client(pipe: NamedPipeServer, context: ModuleContext) {
     let (read_half, mut writer) = tokio::io::split(pipe);
     let mut reader = BufReader::new(read_half);
+    let mut frames = FrameReader::default();
     let mut events = context.events.subscribe();
     let mut introduced = false;
 
     loop {
         let outgoing = tokio::select! {
-            frame = read_frame::<ClientMessage, _>(&mut reader) => match frame {
+            frame = frames.read::<ClientMessage>(&mut reader) => match frame {
                 Ok(Some(ClientMessage { id, request })) => ServerMessage::Reply {
                     id,
                     outcome: answer(request, &mut introduced, &context).await,
@@ -87,10 +88,9 @@ async fn serve_client(pipe: NamedPipeServer, context: ModuleContext) {
             },
             event = events.recv(), if introduced => match event {
                 Ok(event) => ServerMessage::Event { event },
-                // Missed some updates: the latest snapshot covers them all.
-                Err(RecvError::Lagged(_)) => ServerMessage::Event {
-                    event: Event::StatusChanged { status: context.status.snapshot() },
-                },
+                // Reconnect through the opening handshake: the status alone
+                // cannot restore missed history, apps, baits or DNS changes.
+                Err(RecvError::Lagged(_)) => break,
                 Err(RecvError::Closed) => break,
             },
         };

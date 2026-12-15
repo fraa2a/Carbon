@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use carbon_proto::io::{IoError, read_frame, write_frame};
+use carbon_proto::io::{IoError, FrameReader, write_frame};
 use carbon_proto::{
     ClientMessage, Event, Outcome, PIPE_NAME, PROTOCOL_VERSION, Request, Response, ServerMessage,
 };
@@ -118,6 +118,7 @@ async fn session(
 ) -> Ended {
     let (read_half, mut writer) = tokio::io::split(pipe);
     let mut reader = BufReader::new(read_half);
+    let mut frames = FrameReader::default();
     let mut pending = Pending::new();
     let mut next_id: u64 = 1;
 
@@ -151,7 +152,7 @@ async fn session(
                 }
                 pending.insert(id, reply);
             }
-            frame = read_frame::<ServerMessage, _>(&mut reader) => match frame {
+            frame = frames.read::<ServerMessage>(&mut reader) => match frame {
                 Ok(Some(message)) => {
                     if let Err(reason) = handle_message(message, &mut pending, cell) {
                         break Ended::Lost(reason);
