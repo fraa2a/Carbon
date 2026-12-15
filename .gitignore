@@ -2,3 +2,7 @@
 *.log
 /dist
 /crates/ui-tauri/gen
+/crates/ui-tauri/web/node_modules
+/crates/ui-tauri/web/dist
+/crates/ui-tauri/web/test-results
+/crates/ui-tauri/web/playwright-report
