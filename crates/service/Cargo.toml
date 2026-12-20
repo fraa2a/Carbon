@@ -37,8 +37,10 @@ windows = { workspace = true, features = [
     "Win32_Networking_WinSock",
     "Win32_Storage_FileSystem",
     "Win32_System_Diagnostics_Etw",
+    "Win32_System_Com",
     "Win32_System_Pipes",
     "Win32_System_Rpc",
+    "Win32_System_SecurityCenter",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
 ] }
