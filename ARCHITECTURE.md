@@ -36,8 +36,8 @@ Then delete `crates/ui-tauri`. Nothing else changes.
 - `src/main.rs` emits that as the `screen` event on every change and every
   15 seconds (for "3 minutes ago"), and exposes the commands `screen`,
   `send` (any carbon-proto request but `hello`), `run_test`, `settings`,
-  `set_start_with_windows`, `open_logs`, `program_details`, `show_in_folder`
-  and `restart_as_admin`.
+  `set_start_with_windows`, `open_logs`, `program_details`, `show_in_folder`,
+  `start_service`, `check_update` and `install_update`.
 - `src/programs.rs` reads the name and icon out of a program file.
 - `web/` is a React + TypeScript frontend. Vite compiles local assets to
   `web/dist`, the only directory embedded by Tauri. The Radix-based
@@ -47,9 +47,14 @@ Then delete `crates/ui-tauri`. Nothing else changes.
 - The host serializes initial state, timer snapshots and live state under one
   lock. The page subscribes before asking for the initial snapshot and never
   accepts an older revision.
-- Protocol 3 uses separate local endpoints: access to the management endpoint
-  is checked by Windows for SYSTEM/administrators. The interactive status
-  endpoint dispatches only hello and redacted health and filters its events.
+- Protocol 4 uses separate local endpoints: access to the management endpoint
+  is checked by Windows for SYSTEM/administrators. On the interactive endpoint
+  the service looks at the calling program: one installed in its own folder is
+  the app, which sees everything and may do whatever `weakens_protection`
+  (`ipc.rs`) does not list. Any other program gets hello and redacted health.
+- What weakens protection (restore, trust, turn off, unblock) goes through
+  `src/elevated.rs`: a second `carbon.exe --elevated <job>` behind the Windows
+  permission prompt does that one job and closes. The app never restarts.
   Connections resynchronize on lag. Upgrade the app and service together.
 - Needs the WebView2 runtime, which ships with Windows 11 and current
   Windows 10.
@@ -138,16 +143,15 @@ second launch shows the first window), and the sign-in entry
 `carbon.exe --tray` that starts hidden in the tray. A new catch brings the
 window up. The overview keeps problems and pending decisions in focus;
 module diagnostics live in Settings. Closing the app leaves protection running.
-The separate native tray action **Stop service and exit…** requires a management
-session, no pending decisions, explicit confirmation and Windows permission
+The separate native tray action **Stop service and exit…** requires a
+connection, no pending decisions, explicit confirmation and Windows permission
 to stop Carbon. It leaves the app open on cancellation or an unverified stop.
 There is no webview or service-protocol command for this action. It changes
 neither installation nor automatic startup policy.
 
 The window opens only once the service answers (`service.rs`). When the
-service is off, the app starts it; without the rights to do so, Windows asks
-for permission and an elevated Carbon takes over. If that is refused, the
-window does not open. A service that stops while the window is open leaves one
+service is off, the app starts it, asking Windows for permission when needed.
+If that is refused, the window does not open. A service that stops while the window is open leaves one
 screen with a button to start it.
 
 **Check for updates** in Settings (`update.rs`) asks GitHub for the latest

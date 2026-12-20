@@ -463,6 +463,9 @@ main:only-child {
   justify-content: flex-end;
   gap: 8px;
   flex: none;
+  /* Above .cover, which spans the whole row. */
+  position: relative;
+  z-index: 1;
 }
 .toolbar {
   display: flex;

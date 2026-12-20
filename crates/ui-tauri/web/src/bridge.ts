@@ -174,7 +174,9 @@ declare global {
   }
 }
 export const desktop = window.__TAURI__;
+/** An empty error was already shown by Windows or the elevated Carbon. */
 export function errorToast(error: unknown) {
+  if (error === "") return;
   toast.error(String(error), { duration: 7000 });
 }
 export function useSnapshot() {

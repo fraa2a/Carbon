@@ -287,7 +287,7 @@ fn verdict(
     };
     if caught || status.review_needed {
         let detail = if state.read_only {
-            "A program opened a bait. Open Carbon as administrator to decide."
+            "A program opened a bait. Open the installed Carbon to decide."
         } else {
             "A program opened a bait. Decide what to do with it."
         };

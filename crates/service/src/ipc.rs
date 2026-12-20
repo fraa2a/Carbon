@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use carbon_proto::io::{FrameReader, write_frame};
 use carbon_proto::{
-    ClientMessage, Event, Outcome, PIPE_NAME, PROTOCOL_VERSION, ProtoError, Request, Response, STATUS_PIPE,
+    AgentMode, CatchAction, ClientMessage, Event, Outcome, PIPE_NAME, PROTOCOL_VERSION, ProtoError, Request, Response, STATUS_PIPE,
     ServerMessage,
 };
 use tokio::io::BufReader;
@@ -25,11 +25,15 @@ use windows::core::w;
 use crate::modules::ModuleContext;
 use crate::system::process;
 
-// The role follows the kernel-checked endpoint, never a field from a client.
-// Private snapshots, actions and history stay on the admin-only pipe.
-#[derive(Clone, Copy, PartialEq, Eq)]
+// The role follows the endpoint Windows let the caller open and the program
+// that opened it, never a field from a client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
     Admin,
+    /// The installed Carbon app without administrator rights: sees everything,
+    /// and changes whatever does not weaken protection.
+    App,
+    /// Any other program: redacted health only.
     Health,
 }
 
@@ -37,12 +41,16 @@ impl Role {
     fn endpoint(self) -> (&'static str, windows::core::PCWSTR) {
         match self {
             Self::Admin => (PIPE_NAME, w!("D:P(A;;GA;;;SY)(A;;GA;;;BA)")),
-            Self::Health => (STATUS_PIPE, w!("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)")),
+            Self::App | Self::Health => (STATUS_PIPE, w!("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)")),
         }
     }
 
     fn accepts(self, request: &Request) -> bool {
-        self == Self::Admin || matches!(request, Request::Hello { .. } | Request::GetStatus)
+        match self {
+            Self::Admin => true,
+            Self::App => !weakens_protection(request),
+            Self::Health => matches!(request, Request::Hello { .. } | Request::GetStatus),
+        }
     }
 
     fn visible(self, mut status: carbon_proto::ServiceStatus) -> carbon_proto::ServiceStatus {
@@ -106,7 +114,6 @@ fn create_instance(role: Role, security: &PipeSecurity, first: bool) -> std::io:
 struct Caller {
     pid: u32,
     path: Option<PathBuf>,
-    elevated: bool,
 }
 
 impl Caller {
@@ -115,21 +122,23 @@ impl Caller {
         // SAFETY: the handle is a connected pipe server owned by `pipe`.
         if let Err(e) = unsafe { GetNamedPipeClientProcessId(HANDLE(pipe.as_raw_handle()), &mut pid) } {
             tracing::warn!("cannot tell which program connected: {e}");
-            return Caller { pid: 0, path: None, elevated: false };
+            return Caller { pid: 0, path: None };
         }
-        Caller { pid, path: process::image_path(pid), elevated: process::is_elevated(pid) }
+        Caller { pid, path: process::image_path(pid) }
     }
 
-    /// Changing protection takes a program installed next to the service
-    /// (the Carbon app), or an administrator.
-    fn may_change_protection(&self, service_dir: Option<&Path>) -> bool {
-        self.elevated
-            || self
-                .path
-                .as_deref()
-                .and_then(Path::parent)
-                .zip(service_dir)
-                .is_some_and(|(caller, service)| same_dir(caller, service))
+    /// Whether this program is installed next to the service, as the Carbon
+    /// app is.
+    fn is_app(&self, service_dir: Option<&Path>) -> bool {
+        self.path
+            .as_deref()
+            .and_then(Path::parent)
+            .zip(service_dir)
+            .is_some_and(|(caller, service)| same_dir(caller, service))
+    }
+
+    fn role_on(&self, endpoint: Role, service_dir: Option<&Path>) -> Role {
+        if endpoint == Role::Health && self.is_app(service_dir) { Role::App } else { endpoint }
     }
 }
 
@@ -143,41 +152,27 @@ fn same_dir(a: &Path, b: &Path) -> bool {
 }
 
 /// Requests that weaken protection or widen who is let through.
-fn is_sensitive(request: &Request) -> bool {
+fn weakens_protection(request: &Request) -> bool {
     matches!(
         request,
         Request::SetShieldEnabled { enabled: false }
             | Request::SetBaitEnabled { enabled: false, .. }
             | Request::SetAllBaitsEnabled { enabled: false }
-            | Request::ForgetCatch { .. }
-            | Request::ClearHistory
-            | Request::DeleteQuarantined { .. }
-            | Request::ResolveCatch { .. }
-            | Request::RevokeTrust { .. }
-            | Request::SetAgentsEnabled { .. }
-            | Request::SetAgentEnabled { .. }
-            | Request::SetAgentMode { .. }
-            | Request::SetShieldList { .. }
-            | Request::SetSiteAllowed { .. }
-            | Request::SetSiteBlocked { .. }
-            | Request::SetAppBlocked { .. }
+            | Request::ResolveCatch { action: CatchAction::Allow | CatchAction::UnfreezeOnce, .. }
+            | Request::SetAgentsEnabled { enabled: true }
+            | Request::SetAgentEnabled { enabled: true, .. }
+            | Request::SetAgentMode { mode: AgentMode::Permissive }
+            | Request::SetShieldList { enabled: false, .. }
+            | Request::SetSiteAllowed { allowed: true, .. }
+            | Request::SetSiteBlocked { blocked: false, .. }
+            | Request::SetAppBlocked { blocked: false, .. }
     )
 }
 
-fn is_authorized(request: &Request, caller: &Caller) -> bool {
-    if !is_sensitive(request) {
-        return true;
-    }
-    // For development and automated tests only.
-    if std::env::var_os("CARBON_IPC_ALLOW_ANY").is_some_and(|v| v == "1") {
-        return true;
-    }
-    let service = std::env::current_exe().ok();
-    caller.may_change_protection(service.as_deref().and_then(Path::parent))
-}
-
-async fn serve_client(role: Role, pipe: NamedPipeServer, context: ModuleContext) {
+async fn serve_client(endpoint: Role, pipe: NamedPipeServer, context: ModuleContext) {
     let caller = Caller::of(&pipe);
+    let service = std::env::current_exe().ok();
+    let role = caller.role_on(endpoint, service.as_deref().and_then(Path::parent));
     let (read_half, mut writer) = tokio::io::split(pipe);
     let mut reader = BufReader::new(read_half);
     let mut frames = FrameReader::default();
@@ -201,7 +196,7 @@ async fn serve_client(role: Role, pipe: NamedPipeServer, context: ModuleContext)
                 Ok(Event::StatusChanged { status }) => ServerMessage::Event {
                     event: Event::StatusChanged { status: role.visible(status) }
                 },
-                Ok(event) if role == Role::Admin => ServerMessage::Event { event },
+                Ok(event) if role != Role::Health => ServerMessage::Event { event },
                 Ok(_) => continue,
                 // Reconnect through the opening handshake: the status alone
                 // cannot restore missed history, apps, baits or DNS changes.
@@ -227,7 +222,8 @@ async fn answer(
         return Outcome::Error(ProtoError::Internal("The service is stopping".into()));
     }
     if !role.accepts(&request) {
-        return Outcome::Error(ProtoError::Invalid("Administrator access required.".into()));
+        tracing::info!(pid = caller.pid, path = ?caller.path, ?role, "not allowed without an administrator: {request:?}");
+        return Outcome::Error(ProtoError::NeedsAdmin("Administrator access required.".into()));
     }
     match request {
         Request::Hello {
@@ -244,15 +240,10 @@ async fn answer(
             Outcome::Ok(Response::Hello {
                 service_version: env!("CARGO_PKG_VERSION").into(),
                 protocol_version: PROTOCOL_VERSION,
+                full_view: role != Role::Health,
             })
         }
         _ if !*introduced => Outcome::Error(ProtoError::NotIntroduced("send hello before anything else".into())),
-        _ if role == Role::Admin && !is_authorized(&request, caller) => {
-            tracing::warn!(pid = caller.pid, path = ?caller.path, "refused {request:?}");
-            Outcome::Error(ProtoError::Invalid(
-                "This action is only allowed from the Carbon app or an administrator.".into(),
-            ))
-        }
         Request::GetStatus => Outcome::Ok(Response::Status {
             status: role.visible(context.status.snapshot()),
         }),
@@ -312,26 +303,42 @@ mod tests {
     use tokio::net::windows::named_pipe::ClientOptions;
 
     #[test]
-    fn only_requests_that_weaken_protection_are_sensitive() {
-        assert!(is_sensitive(&Request::SetShieldEnabled { enabled: false }));
-        assert!(is_sensitive(&Request::SetBaitEnabled { id: "x".into(), enabled: false }));
-        assert!(is_sensitive(&Request::SetAgentsEnabled { enabled: true }));
-        assert!(is_sensitive(&Request::SetAppBlocked { path: "x".into(), blocked: false }));
-        assert!(is_sensitive(&Request::RevokeTrust { path: "x".into(), sha256: None }));
-        assert!(!is_sensitive(&Request::SetShieldEnabled { enabled: true }));
-        assert!(!is_sensitive(&Request::SetBaitEnabled { id: "x".into(), enabled: true }));
-        assert!(!is_sensitive(&Request::ListTrusted));
+    fn the_app_needs_an_administrator_only_to_weaken_protection() {
+        let path = || "x".to_owned();
+        for request in [
+            Request::SetShieldEnabled { enabled: false },
+            Request::SetBaitEnabled { id: path(), enabled: false },
+            Request::SetAllBaitsEnabled { enabled: false },
+            Request::SetAgentsEnabled { enabled: true },
+            Request::SetAppBlocked { path: path(), blocked: false },
+            Request::SetSiteAllowed { domain: path(), allowed: true },
+            Request::ResolveCatch { id: 1, action: CatchAction::Allow },
+            Request::ResolveCatch { id: 1, action: CatchAction::UnfreezeOnce },
+        ] {
+            assert!(!Role::App.accepts(&request), "{request:?}");
+            assert!(Role::Admin.accepts(&request));
+        }
+        for request in [
+            Request::ListCatches,
+            Request::SetShieldEnabled { enabled: true },
+            Request::SetAgentsEnabled { enabled: false },
+            Request::RevokeTrust { path: path(), sha256: None },
+            Request::ResolveCatch { id: 1, action: CatchAction::Remove },
+        ] {
+            assert!(Role::App.accepts(&request), "{request:?}");
+            assert!(!Role::Health.accepts(&request));
+        }
     }
 
     #[test]
-    fn only_the_app_folder_or_an_administrator_may_change_protection() {
+    fn only_a_program_in_the_service_folder_is_the_app() {
         let dir = std::env::temp_dir();
         let service = Some(dir.as_path());
-        let caller = |path: Option<PathBuf>, elevated| Caller { pid: 9, path, elevated };
-        assert!(caller(Some(dir.join("carbon.exe")), false).may_change_protection(service));
-        assert!(!caller(Some(dir.join("sub").join("carbon.exe")), false).may_change_protection(service));
-        assert!(!caller(None, false).may_change_protection(service));
-        assert!(caller(None, true).may_change_protection(service));
+        let role = |path: Option<PathBuf>, endpoint| Caller { pid: 9, path }.role_on(endpoint, service);
+        assert_eq!(role(Some(dir.join("carbon.exe")), Role::Health), Role::App);
+        assert_eq!(role(Some(dir.join("sub").join("carbon.exe")), Role::Health), Role::Health);
+        assert_eq!(role(None, Role::Health), Role::Health);
+        assert_eq!(role(None, Role::Admin), Role::Admin);
     }
 
     #[tokio::test]
@@ -344,7 +351,7 @@ mod tests {
         let caller = Caller::of(&server);
         assert_eq!(caller.pid, std::process::id());
         let exe = std::env::current_exe().unwrap();
-        assert!(caller.may_change_protection(exe.parent()));
+        assert!(caller.is_app(exe.parent()));
     }
 
     #[test]

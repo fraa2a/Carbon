@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Card, PageHead, Segments } from "../components/common";
 import { Button } from "../components/ui/button";
+import { Dialog } from "../components/ui/dialog";
 import { Switch } from "../components/ui/switch";
 import { Icon } from "../icons";
 import { desktop, errorToast, type Actions, type Agents } from "../bridge";
@@ -62,11 +63,11 @@ export function Settings({ s, actions, manage }: ViewProps) {
             </Button>
           </li>
           <Updates version={saved?.version} actions={actions} />
+          {manage && s.agents && (
+            <CodingAgents agents={s.agents} actions={actions} />
+          )}
         </ul>
       </Card>
-      {manage && s.agents && (
-        <CodingAgents agents={s.agents} actions={actions} />
-      )}
       {s.modules.length > 0 && (
         <Card title="What is running">
           <ul className="rows compact">
@@ -140,80 +141,99 @@ function CodingAgents({
   agents: Agents;
   actions: Actions;
 }) {
+  const [choosing, setChoosing] = useState(false);
   return (
-    <Card
-      title="Coding agents"
-      aside={
-        <Switch
-          aria-label="Let coding agents read baits"
-          checked={agents.on}
-          onCheckedChange={(enabled) =>
-            void actions.send(
-              "agents",
-              { type: "set_agents_enabled", enabled },
-              enabled
-                ? "Coding agents may read baits"
-                : "Coding agents are caught like any program",
-            )
-          }
-        />
-      }
-    >
-      <p className="lead">
-        AI agents such as Claude Code read many files and can open a bait by
-        accident. The ones you turn on are left alone.
-      </p>
-      <ul className="rows">
-        <li>
-          <div className="wording">
-            <strong>Wallets, browsers and password databases</strong>
-            <p>
-              {agents.strict
-                ? "An agent that opens these baits is still caught."
-                : "Agents may open these baits too."}
-            </p>
-          </div>
-          <Segments
-            label="Sensitive baits"
-            value={agents.strict ? "strict" : "permissive"}
-            onChange={(mode) =>
-              void actions.send("agent-mode", { type: "set_agent_mode", mode })
-            }
-            options={[
-              { id: "strict", title: "Protected" },
-              { id: "permissive", title: "Open" },
-            ]}
-          />
-        </li>
-        {agents.agents.map((agent) => (
-          <li key={agent.id}>
+    <li>
+      <div className="wording">
+        <strong>Let coding agents read baits</strong>
+        <p>
+          {agents.on
+            ? "Agents such as Claude Code are not stopped when they open a bait."
+            : "Off. Agents such as Claude Code are caught like any program."}
+        </p>
+      </div>
+      <Button
+        variant="outline"
+        size="sm"
+        className={agents.on ? "" : "invisible"}
+        onClick={() => setChoosing(true)}
+      >
+        Choose agents
+      </Button>
+      <Switch
+        aria-label="Let coding agents read baits"
+        disabled={actions.busy("agents")}
+        checked={agents.on}
+        onCheckedChange={(enabled) =>
+          void actions.send(
+            "agents",
+            { type: "set_agents_enabled", enabled },
+            enabled
+              ? "Coding agents may read baits"
+              : "Coding agents are caught like any program",
+          )
+        }
+      />
+      <Dialog
+        sheet
+        open={choosing && agents.on}
+        onClose={() => setChoosing(false)}
+        title="Coding agents"
+      >
+        <ul className="rows">
+          <li>
             <div className="wording">
-              <strong>{agent.name}</strong>
-              <p title={agent.path}>{agent.status}</p>
+              <strong>Wallets, browsers and password databases</strong>
+              <p>
+                {agents.strict
+                  ? "An agent that opens these baits is still caught."
+                  : "Agents may open these baits too."}
+              </p>
             </div>
-            <Switch
-              aria-label={agent.name}
-              disabled={!agents.on}
-              checked={agents.on && agent.enabled}
-              onCheckedChange={(enabled) =>
-                void actions.send("agent:" + agent.id, {
-                  type: "set_agent_enabled",
-                  id: agent.id,
-                  enabled,
+            <Segments
+              label="Sensitive baits"
+              value={agents.strict ? "strict" : "permissive"}
+              onChange={(mode) =>
+                void actions.send("agent-mode", {
+                  type: "set_agent_mode",
+                  mode,
                 })
               }
+              options={[
+                { id: "strict", title: "Protected" },
+                { id: "permissive", title: "Open" },
+              ]}
             />
           </li>
-        ))}
-        {agents.bypasses.map((bypass, i) => (
-          <li key={i}>
-            <div className="wording">
-              <strong>{bypass.title}</strong>
-              <p>{bypass.detail}</p>
-            </div>
-          </li>
-        ))}
-      </ul>
-    </Card>
+          {agents.agents.map((agent) => (
+            <li key={agent.id}>
+              <div className="wording">
+                <strong>{agent.name}</strong>
+                <p title={agent.path}>{agent.status}</p>
+              </div>
+              <Switch
+                aria-label={agent.name}
+                checked={agent.enabled}
+                onCheckedChange={(enabled) =>
+                  void actions.send("agent:" + agent.id, {
+                    type: "set_agent_enabled",
+                    id: agent.id,
+                    enabled,
+                  })
+                }
+              />
+            </li>
+          ))}
+          {agents.bypasses.map((bypass, i) => (
+            <li key={i}>
+              <div className="wording">
+                <strong>{bypass.title}</strong>
+                <p>{bypass.detail}</p>
+              </div>
+            </li>
+          ))}
+        </ul>
+      </Dialog>
+    </li>
   );
 }

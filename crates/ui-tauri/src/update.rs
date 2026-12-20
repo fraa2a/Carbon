@@ -91,7 +91,7 @@ fn run(name: &str, installer: &[u8], checksum: &[u8]) -> Result<(), String> {
     if !matches_checksum(&saved, checksum) {
         return Err("The installer does not match its checksum, so it was not started.".into());
     }
-    shell::run_elevated(&path, "").map_err(|e| format!("The installer was not started: {}", e.message()))
+    shell::run_elevated(None, &path, "").map(drop).map_err(|e| format!("The installer was not started: {}", e.message()))
 }
 
 /// `checksum` is a `<hex>  <file name>` line.

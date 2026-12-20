@@ -63,7 +63,7 @@ pub(crate) async fn run(client_name: String, mut inbox: mpsc::UnboundedReceiver<
 
     loop {
         let reason = match open_pipe().await {
-            Ok((pipe, read_only)) => match session(pipe, read_only, &client_name, &mut inbox, &mut cell).await {
+            Ok(pipe) => match session(pipe, &client_name, &mut inbox, &mut cell).await {
                 Ended::ShutDown => return,
                 Ended::Lost(reason) => reason,
             },
@@ -88,14 +88,13 @@ pub(crate) async fn run(client_name: String, mut inbox: mpsc::UnboundedReceiver<
     }
 }
 
-async fn open_pipe() -> Result<(NamedPipeClient, bool), String> {
+async fn open_pipe() -> Result<NamedPipeClient, String> {
     loop {
         match ClientOptions::new().open(PIPE_NAME) {
-            Ok(pipe) => return Ok((pipe, false)),
+            Ok(pipe) => return Ok(pipe),
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
                 return ClientOptions::new()
                     .open(STATUS_PIPE)
-                    .map(|pipe| (pipe, true))
                     .map_err(|e| format!("cannot open the service status pipe: {e}"));
             }
             // Every server instance is taken: another one appears in a moment.
@@ -128,7 +127,6 @@ async fn wait_before_retry(inbox: &mut mpsc::UnboundedReceiver<Command>) -> bool
 
 async fn session(
     pipe: NamedPipeClient,
-    read_only: bool,
     client_name: &str,
     inbox: &mut mpsc::UnboundedReceiver<Command>,
     cell: &mut StateCell,
@@ -139,8 +137,8 @@ async fn session(
     let mut pending = Pending::new();
     let mut next_id: u64 = 1;
 
-    // Neither opening request has a waiter: handle_message turns their
-    // replies into state, as it does for every hello and status reply.
+    // No opening request has a waiter: handle_message turns the replies into
+    // state. The service refuses the private ones to a read-only front end.
     let opening = [
         Request::Hello {
             client: client_name.to_owned(),
@@ -154,9 +152,7 @@ async fn session(
         Request::ListTrusted,
         Request::GetAgents,
     ];
-    cell.state.read_only = read_only;
-    let count = if read_only { 2 } else { opening.len() };
-    for request in opening.into_iter().take(count) {
+    for request in opening {
         let id = next_id;
         next_id += 1;
         if let Err(e) = write_frame(&mut writer, &ClientMessage { id, request }).await {
@@ -169,10 +165,6 @@ async fn session(
             command = inbox.recv() => {
                 let Some(Command { request, reply }) = command else { break Ended::ShutDown };
                 if reply.is_closed() { continue; }
-                if read_only && !matches!(request, Request::GetStatus) {
-                    let _ = reply.send(Err(ClientError::Service(carbon_proto::ProtoError::Invalid("Administrator access required.".into()))));
-                    continue;
-                }
                 let id = next_id;
                 next_id += 1;
                 if let Err(e) = write_frame(&mut writer, &ClientMessage { id, request }).await {
@@ -208,8 +200,12 @@ fn handle_message(message: ServerMessage, pending: &mut Pending, cell: &mut Stat
             };
             match &result {
                 // The hello reply (id 1) has no waiter: it only confirms the session.
-                Ok(Response::Hello { .. }) => {
-                    cell.update(|s| s.connection = Connection::Connected);
+                Ok(Response::Hello { full_view, .. }) => {
+                    let read_only = !full_view;
+                    cell.update(|s| {
+                        s.read_only = read_only;
+                        s.connection = Connection::Connected;
+                    });
                 }
                 Ok(Response::Status { status }) => {
                     let status = status.clone();

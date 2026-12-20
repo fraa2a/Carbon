@@ -21,7 +21,6 @@ import { Button } from "./components/ui/button";
 import { Icon, type IconName } from "./icons";
 import { pages } from "./pages";
 import { Offline } from "./pages/offline";
-import { AdminButton } from "./pages/overview";
 import "../style.css";
 
 const nav: Array<{
@@ -203,13 +202,9 @@ function App() {
             ) : s.service_tone !== "good" ? (
               <Loading>{s.detail}</Loading>
             ) : (
-              <Empty
-                icon="lock"
-                title="Administrator only"
-                action={<AdminButton actions={actions} />}
-              >
-                What Carbon finds and how it is set up stay hidden from other
-                programs on this PC.
+              <Empty icon="lock" title="Open the installed Carbon">
+                Only the Carbon installed with its service can see what it finds
+                and how it is set up.
               </Empty>
             )}
           </div>

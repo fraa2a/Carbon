@@ -3,7 +3,6 @@
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
 
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
@@ -14,14 +13,14 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     DwmSetWindowAttribute,
 };
-use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForSingleObject};
+use windows::Win32::System::Threading::{CreateEventW, GetExitCodeProcess, INFINITE, SetEvent, WaitForSingleObject};
 use windows::Win32::UI::WindowsAndMessaging::{
     IDRETRY, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_OK, MB_RETRYCANCEL, MB_SETFOREGROUND, MB_YESNO, MessageBoxW, SW_SHOWNORMAL,
 };
-use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::core::{HSTRING, w};
-use windows_service::service::{ServiceAccess, ServiceExitCode, ServiceState};
-use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
+use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
+use windows::core::{HSTRING, PCWSTR, w};
+use crate::elevated::{self, Job};
+use crate::service::{self, ServiceError};
 use crate::tray_exit::{Readiness, confirmed_exit};
 use winreg::RegKey;
 use winreg::enums::HKEY_CURRENT_USER;
@@ -30,8 +29,6 @@ use crate::view::Tone;
 
 /// Command-line flag the sign-in entry uses: start hidden in the tray.
 pub const TRAY_FLAG: &str = "--tray";
-/// Passed to the elevated copy that takes this one's place.
-pub const REPLACE_FLAG: &str = "--replace";
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE: &str = "Carbon";
 const TRAY_ID: &str = "carbon";
@@ -67,13 +64,13 @@ pub fn start_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
 fn exit_readiness(app: &AppHandle) -> Readiness {
     use carbon_client::{CatchState, Connection};
     let shared = app.state::<crate::Shared>();
-    let Ok(latest) = shared.latest.lock() else { return Readiness::ManagementRequired };
-    let Some(state) = latest.state.as_ref() else { return Readiness::ManagementRequired };
+    let Ok(latest) = shared.latest.lock() else { return Readiness::NotConnected };
+    let Some(state) = latest.state.as_ref() else { return Readiness::NotConnected };
     let (Some(status), Some(catches)) = (&state.status, &state.catches) else {
-        return Readiness::ManagementRequired;
+        return Readiness::NotConnected;
     };
     if state.read_only || state.connection != Connection::Connected {
-        Readiness::ManagementRequired
+        Readiness::NotConnected
     } else if status.review_needed || catches.iter().any(|entry| entry.state == CatchState::Waiting) {
         Readiness::ReviewRequired
     } else {
@@ -101,50 +98,22 @@ fn request_service_exit(app: &AppHandle) {
                     ) == IDYES
                 }
             },
-            stop_carbon_service,
+            || stop_carbon_service(&handle),
         );
         match result {
             Ok(true) => handle.exit(0),
             Ok(false) => {}
-            Err(message) => {
-                // SAFETY: the string stays alive until the dialog returns.
-                unsafe {
-                    MessageBoxW(None, &HSTRING::from(message), w!("Carbon: app kept open"), MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
-                }
-            }
+            Err(message) if message.is_empty() => {}
+            Err(message) => tell(&message),
         }
         EXIT_PENDING.store(false, Ordering::Release);
     });
 }
 
-/// Only our installed service, with the caller's existing Windows rights.
-/// Never change startup policy, elevate, force-terminate or uninstall it.
-fn stop_carbon_service() -> Result<(), &'static str> {
-    let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
-        .map_err(|_| "Cannot connect to the Windows service manager.")?;
-    let service = manager.open_service("Carbon", ServiceAccess::STOP | ServiceAccess::QUERY_STATUS)
-        .map_err(|_| "Cannot manage the Carbon service. Check the installation and administrator permissions.")?;
-    let status = || service.query_status().map_err(|_| "Windows could not verify the Carbon service state.");
-    let mut current = status()?;
-    if current.current_state == ServiceState::Running {
-        service.stop().map_err(|_| "Windows rejected the request to stop Carbon. Check the service status.")?;
-    } else if !matches!(current.current_state, ServiceState::Stopped | ServiceState::StopPending) {
-        return Err("The Carbon service is changing state. Try again when it is running.");
-    }
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
-        current = status()?;
-        if current.current_state == ServiceState::Stopped {
-            return if current.exit_code == ServiceExitCode::NO_ERROR {
-                Ok(())
-            } else {
-                Err("Carbon reported a shutdown error. Check the service logs before continuing.")
-            };
-        }
-        if Instant::now() >= deadline {
-            return Err("Windows has not confirmed that Carbon stopped. Check the service status.");
-        }
-        std::thread::sleep(Duration::from_millis(250));
+fn stop_carbon_service(app: &AppHandle) -> Result<(), String> {
+    match service::stop() {
+        Err(ServiceError::NeedsAdmin) => elevated::ask(app, &Job::StopService),
+        other => other.map_err(|e| e.to_string()),
     }
 }
 
@@ -236,26 +205,61 @@ pub fn open_logs() -> std::io::Result<()> {
     Ok(())
 }
 
-/// Opens an elevated copy of Carbon. Windows asks the user first; refusing is
-/// an error.
-pub fn relaunch_elevated() -> windows::core::Result<()> {
-    let exe = std::env::current_exe().map_err(|_| windows::core::Error::from_thread())?;
-    run_elevated(&exe, REPLACE_FLAG)
+/// A program started by [`run_elevated`].
+pub struct Elevated(HANDLE);
+
+impl Elevated {
+    /// Waits for it to close and returns its exit code.
+    pub fn wait(&self) -> u32 {
+        let mut code = u32::MAX;
+        // SAFETY: the handle stays open until this value is dropped.
+        unsafe {
+            WaitForSingleObject(self.0, INFINITE);
+            let _ = GetExitCodeProcess(self.0, &mut code);
+        }
+        code
+    }
+}
+
+impl Drop for Elevated {
+    fn drop(&mut self) {
+        // SAFETY: owned by this value and closed once.
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
 }
 
 /// Blocks while the Windows permission prompt is open, so never call it on the
-/// main thread.
-pub fn run_elevated(program: &Path, arguments: &str) -> windows::core::Result<()> {
-    // SAFETY: every string outlives the call.
-    let result = unsafe {
-        ShellExecuteW(None, w!("runas"), &HSTRING::from(program.as_os_str()), &HSTRING::from(arguments), None, SW_SHOWNORMAL)
+/// main thread. Refusing the prompt is an error.
+pub fn run_elevated(owner: Option<HWND>, program: &Path, arguments: &str) -> windows::core::Result<Elevated> {
+    let (file, parameters) = (HSTRING::from(program.as_os_str()), HSTRING::from(arguments));
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+        hwnd: owner.unwrap_or_default(),
+        lpVerb: w!("runas"),
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: PCWSTR(parameters.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
     };
-    // Above 32 means started, for historical reasons.
-    if result.0 as isize > 32 { Ok(()) } else { Err(windows::core::Error::from_thread()) }
+    // SAFETY: the strings outlive the call, which fills `hProcess`.
+    unsafe { ShellExecuteExW(&mut info)? };
+    Ok(Elevated(info.hProcess))
+}
+
+/// A message in a window of its own, for when the main one is not there.
+pub fn tell(message: &str) {
+    // SAFETY: the string stays alive until the dialog returns.
+    unsafe {
+        MessageBoxW(None, &HSTRING::from(message), w!("Carbon"), MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+    }
 }
 
 /// Says why Carbon cannot open. Returns whether to try again.
 pub fn ask_to_retry(reason: &str) -> bool {
+    let reason = if reason.is_empty() { "The Carbon service did not start." } else { reason };
     let text = format!("{reason}\n\nCarbon cannot open without its service.");
     // SAFETY: the string stays alive until the dialog returns.
     unsafe {

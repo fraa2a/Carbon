@@ -7,7 +7,6 @@ import {
   PageHead,
   ProgramIcon,
   Segments,
-  fileName,
   matches,
   usePages,
 } from "../components/common";
@@ -34,7 +33,8 @@ export function Apps({ s, actions }: ViewProps) {
   const [tab, setTab] = useState<Tab>("online");
   const [query, setQuery] = useState("");
   const [windows, setWindows] = useState(false);
-  const [openPath, setOpenPath] = useState("");
+  const [openPath, setOpenPath] = useState<string | null>(null);
+  // Parts of Windows without a file have an empty path, so only null is closed.
   const apps = s.apps ?? [];
   const programOf = usePrograms(apps.map((app) => app.path));
   const titleOf = (app: AppRow) => programOf(app.path).title || app.name;
@@ -121,10 +121,10 @@ export function Apps({ s, actions }: ViewProps) {
       <Dialog
         sheet
         open={!!opened}
-        onClose={() => setOpenPath("")}
+        onClose={() => setOpenPath(null)}
         title={opened ? titleOf(opened) : ""}
         lead={opened && <ProgramIcon src={programOf(opened.path).icon} />}
-        footer={opened && <FolderButton path={opened.path} />}
+        footer={opened?.path && <FolderButton path={opened.path} />}
       >
         {opened && (
           <>
@@ -148,7 +148,7 @@ export function Apps({ s, actions }: ViewProps) {
                   "Incoming",
                   opened.listening && "Accepts connections from other devices",
                 ],
-                ["File", <code>{opened.path}</code>],
+                ["File", opened.path && <code>{opened.path}</code>],
                 ["Good to know", opened.note],
                 [
                   "Sites it talked to",
@@ -182,7 +182,7 @@ function InternetSwitch({
     return (
       <span
         className="locked"
-        title={app.note || `${fileName(app.path)} cannot be blocked`}
+        title={app.note || `${app.name} cannot be blocked`}
       >
         <Icon name="lock" />
         Always on
