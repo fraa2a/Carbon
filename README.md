@@ -51,6 +51,10 @@ irm https://raw.githubusercontent.com/fraa2a/Carbon/main/install.ps1 | iex
 
 This fetches the latest `Carbon-Setup-*-x64.exe` and its `.sha256` checksum from GitHub Releases, verifies the SHA-256 strictly, launches the standard installer, and deletes temporary files when done.
 
+### Updates
+
+**Settings > Check for updates** looks for a newer release, downloads its installer, verifies the SHA-256 and opens it.
+
 ### Build the installer from source
 
 Install [NSIS](https://nsis.sourceforge.io/), then run:

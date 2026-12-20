@@ -9,15 +9,17 @@
 #![windows_subsystem = "windows"]
 
 mod programs;
+mod service;
 mod shell;
 mod tray_exit;
+mod update;
 mod view;
 
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use carbon_client::{AppState, ClientHandle, Request, Response, TestReport};
+use carbon_client::{AppState, ClientHandle, Connection, Request, Response, TestReport};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 
@@ -31,6 +33,9 @@ static REVIEW_NOTICE: AtomicBool = AtomicBool::new(false);
 
 /// The tray icon is up, so closing the window only hides it.
 static TRAY_READY: AtomicBool = AtomicBool::new(false);
+
+/// The window is on its way, maybe behind a permission prompt.
+static OPENING: AtomicBool = AtomicBool::new(false);
 
 /// Set once the app runs, for the second-launch signal that arrives on a
 /// thread of its own.
@@ -73,12 +78,11 @@ fn main() {
     // A second launch only asks this one to show its window.
     let show = || {
         if let Some(app) = APP.get() {
-            let handle = app.clone();
-            let _ = app.run_on_main_thread(move || shell::bring_up(&handle));
+            open_window(app, false);
         }
     };
     // An elevated relaunch waits for the copy it replaces to close.
-    let tries = if std::env::args().any(|arg| arg == shell::REPLACE_FLAG) { 50 } else { 1 };
+    let tries = if is_replacement() { 50 } else { 1 };
     if !(0..tries).any(|attempt| {
         std::thread::sleep(Duration::from_millis(if attempt == 0 { 0 } else { 100 }));
         shell::claim_single_instance(show)
@@ -97,11 +101,13 @@ fn main() {
             open_logs,
             program_details,
             show_in_folder,
-            restart_as_admin
+            restart_as_admin,
+            start_service,
+            check_update,
+            install_update
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
-            let _ = APP.set(handle.clone());
 
             let latest = Arc::new(Mutex::new(Latest::default()));
             let client = carbon_client::start("carbon-ui-tauri", {
@@ -110,6 +116,7 @@ fn main() {
                 move |state| on_state(&handle, &latest, state)
             })?;
             app.manage(Shared { client, latest });
+            let _ = APP.set(handle.clone());
             start_clock(handle.clone());
 
             match shell::start_tray(&handle) {
@@ -121,7 +128,7 @@ fn main() {
             shell::style_frame(&window);
             // Without a tray there would be no way back to a hidden window.
             if !start_in_tray || !TRAY_READY.load(Ordering::Relaxed) {
-                window.show()?;
+                open_window(&handle, true);
             }
             Ok(())
         })
@@ -137,6 +144,76 @@ fn main() {
         .run(tauri::generate_context!());
     if let Err(e) = result {
         eprintln!("Carbon could not start: {e}");
+    }
+}
+
+fn is_replacement() -> bool {
+    std::env::args().any(|arg| arg == shell::REPLACE_FLAG)
+}
+
+/// Shows the window once the service answers, starting the service first when
+/// it is off. When that fails, a `first` launch closes and a copy already in
+/// the tray stays there.
+fn open_window(app: &AppHandle, first: bool) {
+    if OPENING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        loop {
+            match reach_service(&app) {
+                Ok(Reached::Connected) => shell::bring_up(&app),
+                Ok(Reached::Replaced) => app.exit(0),
+                Err(reason) if shell::ask_to_retry(&reason) => continue,
+                Err(_) if first => app.exit(0),
+                Err(_) => {}
+            }
+            break;
+        }
+        OPENING.store(false, Ordering::Release);
+    });
+}
+
+enum Reached {
+    Connected,
+    /// An elevated Carbon is taking over, so this one should close.
+    Replaced,
+}
+
+/// Returns once the app is connected. Without the rights to start the service,
+/// Windows asks the user and an elevated Carbon takes this one's place: one
+/// prompt covers both the service and managing it.
+fn reach_service(app: &AppHandle) -> Result<Reached, String> {
+    let wait = |limit: u64, done: fn(&Connection) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(limit);
+        loop {
+            let connection = {
+                let latest = app.state::<Shared>().latest.clone();
+                let latest = latest.lock().expect("state lock");
+                latest.state.as_ref().map_or(Connection::Connecting, |state| state.connection.clone())
+            };
+            if done(&connection) || Instant::now() >= deadline {
+                return connection;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    if wait(3, |now| *now != Connection::Connecting) == Connection::Connected {
+        return Ok(Reached::Connected);
+    }
+    match service::start() {
+        Ok(()) => {}
+        Err(service::StartError::NeedsAdmin) if !is_replacement() => {
+            shell::relaunch_elevated().map_err(|_| "Windows needs your permission to start the Carbon service.")?;
+            return Ok(Reached::Replaced);
+        }
+        Err(service::StartError::NeedsAdmin) => return Err("Windows refused to start the Carbon service.".into()),
+        Err(service::StartError::Failed(reason)) => return Err(reason),
+    }
+    match wait(10, |now| *now == Connection::Connected) {
+        Connection::Connected => Ok(Reached::Connected),
+        Connection::Unavailable { reason } => Err(format!("The Carbon service is on, but Carbon cannot use it: {reason}.")),
+        Connection::Connecting => Err("The Carbon service is on, but it does not answer.".into()),
     }
 }
 
@@ -209,10 +286,37 @@ fn show_in_folder(path: String) -> Result<(), String> {
 
 /// Opens a second, elevated Carbon and closes this one once Windows agreed.
 #[tauri::command]
-fn restart_as_admin(app: AppHandle) -> Result<(), String> {
-    shell::relaunch_elevated().map_err(|e| format!("Carbon was not opened as administrator: {e}"))?;
+async fn restart_as_admin(app: AppHandle) -> Result<(), String> {
+    run_blocking(shell::relaunch_elevated)
+        .await?
+        .map_err(|e| format!("Carbon was not opened as administrator: {}", e.message()))?;
     app.exit(0);
     Ok(())
+}
+
+/// For a service that stopped while the window was open.
+#[tauri::command]
+async fn start_service(app: AppHandle) -> Result<(), String> {
+    let handle = app.clone();
+    if let Reached::Replaced = run_blocking(move || reach_service(&handle)).await?? {
+        app.exit(0);
+    }
+    Ok(())
+}
+
+/// The newer version there is to install, if any.
+#[tauri::command]
+async fn check_update() -> Result<Option<String>, String> {
+    update::newer_version().await
+}
+
+#[tauri::command]
+async fn install_update() -> Result<(), String> {
+    update::install().await
+}
+
+async fn run_blocking<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(job).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]

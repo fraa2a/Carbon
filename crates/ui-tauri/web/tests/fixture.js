@@ -268,6 +268,17 @@ export const health = {
   agents: null,
 };
 
+export const offline = {
+  ...health,
+  read_only: false,
+  headline: "Not protected",
+  detail: "The Carbon service is not running.",
+  tone: "bad",
+  service: "Service offline",
+  service_tone: "bad",
+  modules: [],
+};
+
 /** Opens the page with a fake desktop. `wait` holds the first answer back. */
 export async function load(page, initial = base, wait = false) {
   await page.addInitScript(
@@ -309,6 +320,12 @@ export async function load(page, initial = base, wait = false) {
               return;
             }
             if (key === "run_test") return window.report;
+            if (key === "check_update") return window.newer ?? null;
+            if (key === "start_service" || key === "install_update") {
+              window.sent.push(key);
+              if (window.fail) throw "Windows needs your permission";
+              return;
+            }
             if (key === "set_start_with_windows") return args.on;
             throw Error("Unexpected request " + key);
           },

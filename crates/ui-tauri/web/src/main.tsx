@@ -20,6 +20,7 @@ import { Empty, Loading, Tip } from "./components/common";
 import { Button } from "./components/ui/button";
 import { Icon, type IconName } from "./icons";
 import { pages } from "./pages";
+import { Offline } from "./pages/offline";
 import { AdminButton } from "./pages/overview";
 import "../style.css";
 
@@ -168,15 +169,15 @@ function App() {
     content.current?.scrollTo(0, 0);
   }, [page]);
 
-  const offline = !!error || !s || s.service_tone !== "good";
-  const manage = !offline && !s?.read_only;
+  const offline = !error && s?.service_tone === "bad";
+  const manage = !error && s?.service_tone === "good" && !s.read_only;
   const View = pages[page];
   const open = manage || page === "Overview" || page === "Settings";
   return (
     <Tooltip.Provider delayDuration={300}>
       <Frame />
       <div className="shell">
-        <Sidebar page={page} go={go} s={manage ? s : null} />
+        {!offline && <Sidebar page={page} go={go} s={manage ? s : null} />}
         <main ref={content}>
           <div className="page" key={page}>
             {error ? (
@@ -195,12 +196,12 @@ function App() {
               </div>
             ) : !s ? (
               <Loading>Reaching the Carbon service</Loading>
+            ) : offline ? (
+              <Offline s={s} actions={actions} />
             ) : open ? (
               <View s={s} actions={actions} go={go} manage={manage} />
-            ) : offline ? (
-              <Empty icon="server" title={s.headline}>
-                {s.detail}
-              </Empty>
+            ) : s.service_tone !== "good" ? (
+              <Loading>{s.detail}</Loading>
             ) : (
               <Empty
                 icon="lock"
