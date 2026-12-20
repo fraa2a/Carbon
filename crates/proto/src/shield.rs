@@ -18,6 +18,9 @@ pub struct ShieldInfo {
     pub recent: Vec<BlockedSite>,
     /// Sites the user unblocked, with everything under them.
     pub allowed: Vec<String>,
+    /// Sites the user blocked, with everything under them.
+    #[serde(default)]
+    pub blocked: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -1,54 +1,66 @@
 # Design
 
-The Carbon window, drawn in Slint (`crates/ui-slint/ui/app.slint`). Read with PRODUCT.md.
+The Carbon window, a React page in `crates/ui-tauri/web`. Read with PRODUCT.md.
 
 ## Direction
 
-A night watchman's round: every bait is a station, checked every ten minutes.
-Calm by default, unmistakable when something is caught. A dense, quiet desktop
-security tool, not a dashboard of score rings and floating cards.
+Calm, rounded and neutral. One glance says whether the PC is protected; every other
+page does one job with controls that look the same everywhere. Nothing decorates: colour
+means state, and only the logo on the overview glows.
 
 ## Colour
 
-Tokens live in `Theme`.
+Tokens live in `web/style.css`. True neutral greys, no blue or warm tint.
 
-- Canvas `#0A0A0A`; layers `#111111`, `#161616`, `#1C1C1C`; borders `#222222`, `#2A2A2A`, 1px.
-- Text: `#FAFAFA` headings, `#EDEDED` body, `#A3A3A3` secondary, `#8A8A8A` the faintest
-  text allowed. `#525252` and darker are never used for words.
-- Accent ice blue `#8EB6FF`: the primary action and selection only.
-- State: good `#5BD38A`, warn `#E8B04B`, bad `#F2685F`. Never the only cue: pair each with a
-  word, a `StationMark` shape or an icon.
+- Window `#151515`; page `#1E1E1E`; cards `#252525`; inputs and hover `#2C2C2C`; selected
+  `#333333`; borders `#3C3C3C`.
+- Text: `#FAFAFA` titles, `#E5E5E5` body, `#A3A3A3` secondary.
+- The primary button is `#FAFAFA` on dark. There is no accent colour.
+- State: good `#75D79A`, warn `#F0BB62`, bad `#FF8989`. Never the only cue: pair each with a
+  word or an icon. A switch that is on is green, a bin is red.
+
+## Shape
+
+- Radii: page 16px, cards 16px, dialogs 18px, buttons and inputs 10px, switches and pills full.
+- The page is a rounded panel inside the darker window. The sidebar has no border and no
+  stripe: a filled pill slides to the current page.
+- Window buttons are 32px rounded squares.
 
 ## Type
 
-Segoe UI Variable. Verdict 34px bold (24px for a catch title), page title 26px, detail title
-20px, panel title 15px, body 13 to 14px, meta 12px, paths 11px. Cascadia Mono only for
-command lines, hashes and file locations.
+Segoe UI Variable. Verdict 32px, page title 24px, card title 14px, body 13px, meta 12px.
+Cascadia Mono only for paths, command lines and hashes.
 
-## Layout
+## Pages
 
-- 224px side rail; content at most 880px, gutters 44px (24px below 640px of content width).
-- Window 780x520 to any size. Nothing may overflow or lose meaning at the minimum.
-- `Panel` groups rows split by hairlines. No panels inside panels as decoration.
-- Radii: panels 10px, controls 8px, badges 6px.
+- **Overview**: verdict with one action, three layers (baits, site blocker, antivirus), then
+  problems and stopped programs. A program the user let run is never listed as a threat. A
+  program waiting for a decision takes the whole page.
+- **Baits**: cards with the real logo of the app each one imitates, always an on/off switch.
+- **Site blocker**: the master switch, the user's own sites, filter lists, DNS provider.
+- **Apps**: online now, recent or blocked; seven rows a page, in alphabetical order.
+- **History**: events by day, quarantine, trusted programs.
 
 ## Rules
 
-- **Nothing pushes the page.** Home has one verdict slot that a catch or a changed bait takes
-  over. Answers to actions use the floating `Notice`. Questions use a dialog (`ConfirmBait`).
-- **Pillars** (Baits, Thief Catcher, NetShield, Coding Agents) are one board in the verdict
-  panel: name, mark and state word, one short number. Each opens its page.
-- **Catches** show the same `Forensics` and `CatchActions` on Home and History. One primary
-  action (Quarantine, or Close it for a shared runtime); Trust is outlined in red.
-- **Lists with detail** (Baits): list left, detail right, each scrolling on its own.
-- **States:** every list says why it is empty, and says when the service has not answered.
+- **The verdict is honest.** "Protected" needs watched baits and the site blocker. One of the
+  two is "Partly protected", neither is "Not protected". The wording lives in `view.rs`.
+- **Nothing pushes the page.** Details open in a sheet, questions in a dialog, answers in a
+  toast at the bottom right.
+- **Lists are bounded**: pages or a scroll area of their own, never an endless feed.
+- **States:** every list says why it is empty and when it is still loading.
 
 ## Icons
 
-Solar Linear (`ui/icons`, CC BY 4.0), 14 to 30px, tinted from the tokens.
+Solar (CC BY 4.0), linear, bold when selected. Their shapes are copied into
+`src/icons.tsx`. App logos are in `src/logos` and belong to their owners.
+
+## Small windows
+
+Minimum 720x540. Below 860px the sidebar becomes a rail of icons with tooltips; below
+1000px side by side cards stack.
 
 ## Keyboard
 
-Every control is a `Pressable` with a 2px ring at keyboard focus, and pages scroll to it.
-Dialogs keep Tab inside and close on Escape. Lists are updated in place (`sync` in `main.rs`)
-so a refresh does not drop focus.
+Every control has a 2px ring at keyboard focus. Dialogs keep Tab inside, close on Escape and
+give focus back.

@@ -13,7 +13,7 @@ pub use carbon_proto::{
     AgentBypassEvent, AgentInfo, AgentMode, AgentsInfo, AppInfo, AvStatus,
     BaitCategory, BaitInfo, BlockedSite, CatchAction, CatchInfo, CatchState, ModuleHealth, ModuleState, Placement,
     PlacementState, Protection, ProtoError, Request, Response, ServiceStatus, ShieldInfo, ShieldList, ShieldResolver,
-    ShieldState, TrustedInfo,
+    ShieldState, TestReport, TrustedInfo,
 };
 use tokio::sync::{mpsc, oneshot};
 

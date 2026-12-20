@@ -4,7 +4,7 @@ Carbon is a free, open-source (GPL-3.0) Windows anti-stealer and network protect
 
 It plants decoy files (fake wallets, browser profiles, logins, API keys, and recovery phrases) where legitimate software never looks. When an unknown program opens or modifies one, Carbon freezes it, isolates it from the internet with Windows Filtering Platform, records forensics, and lets you decide what to do.
 
-> **Important:** Carbon is a behavioral anti-stealer and DNS/network layer, not a full signature-based antivirus. If Windows Defender or another AV is turned off, Carbon tells you honestly on the Home screen.
+> **Important:** Carbon is a behavioral anti-stealer and DNS/network layer, not a full signature-based antivirus. If Windows Defender or another AV is turned off, Carbon tells you honestly on the Overview.
 
 ## Features
 
@@ -12,9 +12,9 @@ It plants decoy files (fake wallets, browser profiles, logins, API keys, and rec
 - **Real-time ETW guard (`guard`)**: monitors `Microsoft-Windows-Kernel-File` events for opens, writes, deletes, and renames hitting baits. Freezes both the offending process and an untrusted launcher/parent (`NtSuspendProcess`), cuts internet access via persistent WFP filters (IPv4/IPv6), and stores quarantined files encrypted with Windows DPAPI (`CRBQ1` + SHA-256 verification) using atomic staging.
 - **Granular catch decisions**: `Quarantine`, `Kill` (close without quarantine), `Allow once` (resume without permanent trust), and `Trust` (SHA-256 verified, revocable; Windows script hosts cannot be trusted permanently).
 - **Verified AI coding agents bypass**: fail-closed allowlist for AI coding tools (Claude Code, Codex, Gemini CLI, Cursor, Windsurf, OpenCode, Aider, Copilot CLI). Checks process ancestry with `FILETIME` anti-PID-reuse, Authenticode publisher signatures, Mark-of-the-Web, and read-only vs write/delete access. Supports `Strict` (default: protects wallets, browsers, apps, KeePass, and recovery phrases) and `Permissive` modes with an audit log.
-- **NetShield DNS blocker (`shield`)**: local DNS filter on `127.0.0.1:53` and `[::1]:53` using HaGeZi lists and DoH upstreams (Quad9 / Cloudflare) with safe fallback and automatic DNS restoration on stop/uninstall.
+- **Site blocker (`shield`)**: your own blocked and allowed sites plus a local DNS filter on `127.0.0.1:53` and `[::1]:53` using HaGeZi lists and DoH upstreams (Quad9 / Cloudflare) with safe fallback and automatic DNS restoration on stop/uninstall.
 - **Per-app network rules (`apps`)**: lists live TCP and UDP activity per executable, maps remote IPs from NetShield lookups, and lets you cut apps off the internet with persistent WFP filters.
-- **Safe self-test (`selftest`)**: triggers a harmless test catch on demand so you can confirm ETW detection is alive.
+- **Safe self-test (`selftest`)**: starts a harmless fake stealer on demand and reports whether it was caught, frozen and cut off the internet.
 - **Isolated IPC**: separate admin-only control pipe (`\\.\pipe\carbon`) and redacted read-only health pipe (`\\.\pipe\carbon-status`), plus caller executable/elevation verification for sensitive requests.
 
 ## Architecture

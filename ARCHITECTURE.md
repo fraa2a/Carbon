@@ -35,17 +35,19 @@ Then delete `crates/ui-tauri`. Nothing else changes.
   serializes them. Domain wording lives here; controls and navigation are localized in the page.
 - `src/main.rs` emits that as the `screen` event on every change and every
   15 seconds (for "3 minutes ago"), and exposes the commands `screen`,
-  `send` (any carbon-proto request but `hello`), `settings`,
-  `set_start_with_windows` and `open_logs`.
+  `send` (any carbon-proto request but `hello`), `run_test`, `settings`,
+  `set_start_with_windows`, `open_logs`, `program_details`, `show_in_folder`
+  and `restart_as_admin`.
+- `src/programs.rs` reads the name and icon out of a program file.
 - `web/` is a React + TypeScript frontend. Vite compiles local assets to
-  `web/dist`, the only directory embedded by Tauri. The six Radix-based
+  `web/dist`, the only directory embedded by Tauri. The Radix-based
   shadcn/ui components in `src/components/ui` are adapted from the official
   new-york-v4 registry (see SHADCN-LICENSE.txt). Hot toast uses bottom-right
   placement. Inline styles are for the components; scripts remain local.
 - The host serializes initial state, timer snapshots and live state under one
   lock. The page subscribes before asking for the initial snapshot and never
   accepts an older revision.
-- Protocol 2 uses separate local endpoints: access to the management endpoint
+- Protocol 3 uses separate local endpoints: access to the management endpoint
   is checked by Windows for SYSTEM/administrators. The interactive status
   endpoint dispatches only hello and redacted health and filters its events.
   Connections resynchronize on lag. Upgrade the app and service together.
@@ -65,7 +67,9 @@ to `carbon-proto` and answer them in `crates/service/src/ipc.rs`.
   synced to the cloud), installed apps. An app counts as installed by its
   uninstall entry or its executable, never by its data folder, since baits
   create data folders and other bait tools plant fake ones.
-- `catalog.rs` lists every bait: when it fits, and what it writes.
+- `catalog.rs` lists every bait: when it fits, and what it writes. Browser
+  baits are an extra profile folder that the browser does not know about, so
+  they fit whether it is installed or not and never touch a real profile.
 - `fake.rs` makes fresh random contents per PC, so baits cannot be fingerprinted.
 - `engine.rs` plants, checks and removes. It never overwrites a file it did
   not write, and never deletes a file whose contents changed unless the user
@@ -90,7 +94,8 @@ name on a turned-on list gets NXDOMAIN; everything else is forwarded.
 - `lists.rs` downloads the HaGeZi wildcard lists, keeps them in
   `lists\<id>.txt` and refreshes them after 24 hours. In memory a list is one
   sorted string plus offsets, searched by the name and each of its parents.
-- `filter.rs` decides: sites the user unblocked win, then the lists. Local
+- `filter.rs` decides: the user's own blocked and allowed sites win, the
+  closest one first (`mail.example.com` before `example.com`), then the lists. Local
   names (single words, `.lan`, `.local`, `.home.arpa`, private reverse lookups,
   the adapters' DNS suffixes) always go to the network's DNS.
 - `upstream.rs` forwards over DNS over HTTPS to IP addresses (Quad9 or
@@ -116,12 +121,22 @@ through `ModuleContext::dns_names`) and sends the list only when it changed.
 (`src/system/firewall.rs`), recorded in `apps.json`; uninstalling lifts them.
 UDP traffic is not listed yet.
 
+## Protection test (`crates/service/src/modules/selftest.rs`)
+
+`RunSafeTest` copies the service program to `selftest\carbon-test.exe` in the
+data folder and starts the copy, so it is judged like any unknown program. It
+checks the internet, opens a bait, and waits. The guard freezes it and cuts
+its internet as usual; a second run of the same file then shows whether the
+block holds. The report has one answer per step, and `null` for a step that
+could not be checked. The program, its block and its history entry are removed
+at the end, and again at the next start if the service died in between.
+
 ## The app shell (`crates/ui-tauri/src/shell.rs`)
 
 Tray icon (coloured after the home screen's state), one window per user (a
 second launch shows the first window), and the sign-in entry
 `carbon.exe --tray` that starts hidden in the tray. A new catch brings the
-window up. The overview keeps recent detections and pending decisions in focus;
+window up. The overview keeps problems and pending decisions in focus;
 module diagnostics live in Settings. Closing the app leaves protection running.
 The separate native tray action **Stop service and exit…** requires a management
 session, no pending decisions, explicit confirmation and Windows permission

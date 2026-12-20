@@ -10,13 +10,14 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, Tray
 use tauri::{AppHandle, Manager, WebviewWindow};
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Dwm::{
-    DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+    DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     DwmSetWindowAttribute,
 };
 use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForSingleObject};
 use windows::Win32::UI::WindowsAndMessaging::{
-    IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_YESNO, MessageBoxW,
+    IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_YESNO, MessageBoxW, SW_SHOWNORMAL,
 };
+use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::core::{HSTRING, w};
 use windows_service::service::{ServiceAccess, ServiceExitCode, ServiceState};
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
@@ -28,6 +29,8 @@ use crate::view::Tone;
 
 /// Command-line flag the sign-in entry uses: start hidden in the tray.
 pub const TRAY_FLAG: &str = "--tray";
+/// Passed to the elevated copy that takes this one's place.
+pub const REPLACE_FLAG: &str = "--replace";
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE: &str = "Carbon";
 const TRAY_ID: &str = "carbon";
@@ -92,7 +95,7 @@ fn request_service_exit(app: &AppHandle) {
                     MessageBoxW(
                         None,
                         w!("Stop the Carbon service and exit the app?\n\nLive monitoring and DNS filtering will stop for everyone on this PC. Protection will stay off until the service starts again."),
-                        w!("Carbon — stop protection?"),
+                        w!("Carbon: stop protection?"),
                         MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING | MB_SETFOREGROUND,
                     ) == IDYES
                 }
@@ -105,7 +108,7 @@ fn request_service_exit(app: &AppHandle) {
             Err(message) => {
                 // SAFETY: the string stays alive until the dialog returns.
                 unsafe {
-                    MessageBoxW(None, &HSTRING::from(message), w!("Carbon — app kept open"), MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+                    MessageBoxW(None, &HSTRING::from(message), w!("Carbon: app kept open"), MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
                 }
             }
         }
@@ -232,13 +235,25 @@ pub fn open_logs() -> std::io::Result<()> {
     Ok(())
 }
 
-/// The frame Windows draws around Carbon's own top bar: square corners, a
+/// Opens an elevated copy of Carbon. Windows asks the user first; refusing is
+/// an error.
+pub fn relaunch_elevated() -> windows::core::Result<()> {
+    let exe = std::env::current_exe().map_err(|_| windows::core::Error::from_thread())?;
+    // SAFETY: every string outlives the call.
+    let result = unsafe {
+        ShellExecuteW(None, w!("runas"), &HSTRING::from(exe.as_os_str()), &HSTRING::from(REPLACE_FLAG), None, SW_SHOWNORMAL)
+    };
+    // Above 32 means started, for historical reasons.
+    if result.0 as isize > 32 { Ok(()) } else { Err(windows::core::Error::from_thread()) }
+}
+
+/// The frame Windows draws around Carbon's own top bar: round corners, a
 /// thin jet border and dark system parts, so the window still reads as a
 /// window. Older Windows ignores the parts it does not know.
 pub fn style_frame(window: &WebviewWindow) {
     let Ok(handle) = window.hwnd() else { return };
     let hwnd = HWND(handle.0);
-    let corners = DWMWCP_DONOTROUND;
+    let corners = DWMWCP_ROUND;
     // COLORREF is 0x00BBGGRR: jet border, #3C3C3C.
     let border: u32 = 0x003C_3C3C;
     let dark: i32 = 1;

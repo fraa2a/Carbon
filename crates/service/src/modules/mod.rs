@@ -44,6 +44,15 @@ pub trait Module: Send + Sync {
         None
     }
 
+    /// Whether a site on a filter list is refused right now. `None` from the
+    /// modules that do not filter sites, and while filtering is off.
+    fn refuses_listed_site(&self) -> Option<bool> {
+        None
+    }
+
+    /// Closes the self test's program and forgets its catch.
+    fn end_test(&self) {}
+
     /// Answers the requests this module owns; `None` for the rest.
     fn handle(&self, _request: &Request) -> Option<Reply> {
         None
@@ -66,6 +75,8 @@ pub struct ModuleContext {
     pub bait_index: Arc<baits::index::BaitIndex>,
     /// Site names behind IP addresses: written by NetShield, read by apps.
     pub dns_names: Arc<shield::names::NameBook>,
+    /// The self test in progress: set by the self test, answered by the guard.
+    pub test: Arc<selftest::TestRun>,
 }
 
 /// The modules this build ships, in start order.

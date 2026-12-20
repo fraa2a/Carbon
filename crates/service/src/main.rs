@@ -34,6 +34,9 @@ fn main() -> Result<()> {
         }
         Some("install") => service_host::install(),
         Some("uninstall") => service_host::uninstall(),
+        // Only the self test starts these, from its own copy of this program.
+        Some("test-open") => modules::selftest::open_on_request(std::env::args_os().nth(2)),
+        Some("test-online") => std::process::exit(i32::from(!modules::selftest::is_online())),
         Some("baits") => cli::baits(std::env::args().nth(2).as_deref()),
         Some("shield") => cli::shield(std::env::args().nth(2).as_deref()),
         Some(other) => bail!("unknown command `{other}`; use console, install, uninstall, baits or shield"),

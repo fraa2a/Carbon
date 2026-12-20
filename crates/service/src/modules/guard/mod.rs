@@ -88,6 +88,7 @@ impl Module for Guard {
 
     fn start(&self, context: ModuleContext) -> anyhow::Result<()> {
         let mut store = CatchStore::load(&store_path())?;
+        drop_tests(&mut store);
         let recovery = release_owned(&mut store, process::resume);
         for record in &mut store.records {
             if let Some(action) = record.decision_pending {
@@ -176,6 +177,17 @@ impl Module for Guard {
             .any(|r| r.state == CatchState::Waiting)
     }
 
+    fn end_test(&self) {
+        let mut guard = self.shared.state.lock().expect("guard writer");
+        let Some(state) = guard.as_mut() else { return };
+        drop_tests(&mut state.store);
+        let records = &state.store.records;
+        state.caught.retain(|_, id| records.iter().any(|r| r.info.id == *id));
+        if let Err(e) = state.store.save(&store_path()) {
+            tracing::error!("cannot save the end of the test: {e:#}");
+        }
+    }
+
     fn summary(&self) -> Option<String> {
         let view = self.shared.view.lock().expect("guard view");
         let waiting = view.iter().filter(|r| r.state == CatchState::Waiting).count();
@@ -195,6 +207,13 @@ impl Module for Guard {
             }),
             Request::ResolveCatch { id, action } => Box::pin(async move {
                 tokio::task::spawn_blocking(move || shared.resolve(id, action))
+                    .await
+                    .unwrap_or_else(|e| Outcome::Error(ProtoError::Internal(e.to_string())))
+            }),
+            Request::ForgetCatch { id } => Box::pin(async move { shared.forget(|r| r.info.id == id, true) }),
+            Request::ClearHistory => Box::pin(async move { shared.forget(|_| true, false) }),
+            Request::DeleteQuarantined { id } => Box::pin(async move {
+                tokio::task::spawn_blocking(move || shared.delete_quarantined(id))
                     .await
                     .unwrap_or_else(|e| Outcome::Error(ProtoError::Internal(e.to_string())))
             }),
@@ -363,7 +382,9 @@ impl Shared {
             signed,
             motw,
             is_shared_runtime: shared_runtime,
+            quarantined: false,
         };
+        let test = path.as_deref().is_some_and(|p| state.context.test.is_program(p));
         state.store.records.push(Record {
             info,
             started: process.started,
@@ -374,6 +395,7 @@ impl Shared {
             filter_ids: vec![],
             quarantined: None,
             sha256,
+            test,
             launcher: None,
         });
         // Never acquire a hold without a durable identity and intent.
@@ -416,6 +438,9 @@ impl Shared {
         record.info.offline = !record.filter_ids.is_empty();
         record.info.note = (!notes.is_empty()).then(|| notes.join(" "));
         tracing::warn!(catch = id, frozen = record.info.frozen, "program opened a bait");
+        if test {
+            state.context.test.caught(record.info.clone());
+        }
         state.caught.insert(process, id);
         let _ = self.publish(state);
         let status = state.context.status.clone();
@@ -512,6 +537,59 @@ impl Shared {
         outcome
     }
 
+    /// Takes decided catches off the history. With `must_match`, finding
+    /// nothing to take off is an error.
+    fn forget(&self, wanted: impl Fn(&Record) -> bool, must_match: bool) -> Outcome {
+        let mut guard = self.state.lock().expect("guard lock");
+        let Some(state) = guard.as_mut() else {
+            return Outcome::Error(ProtoError::Internal("the guard is not running".into()));
+        };
+        if state.store.forget(wanted) == 0 && must_match {
+            return Outcome::Error(ProtoError::Invalid("Carbon still holds this program. Decide what to do with it first.".into()));
+        }
+        match self.publish(state) {
+            Ok(()) => Outcome::Ok(Response::Catches { catches: state.store.infos() }),
+            Err(e) => Outcome::Error(ProtoError::Internal(format!("{e:#}"))),
+        }
+    }
+
+    fn delete_quarantined(&self, id: u64) -> Outcome {
+        let _decision = self.decisions.lock().expect("decision gate");
+        let mut guard = self.state.lock().expect("guard lock");
+        let Some(state) = guard.as_mut() else {
+            return Outcome::Error(ProtoError::Internal("the guard is not running".into()));
+        };
+        let Some(record) = state.store.find_mut(id) else {
+            return Outcome::Error(ProtoError::NotFound(format!("no catch with id {id}")));
+        };
+        let Some(stored) = &record.quarantined else {
+            return Outcome::Error(ProtoError::Invalid("This program is not in quarantine.".into()));
+        };
+        if record.decision_pending.is_some() {
+            return Outcome::Error(ProtoError::Invalid("Finish the pending decision first.".into()));
+        }
+        match std::fs::remove_file(stored) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Outcome::Error(ProtoError::Internal(format!("Cannot delete the quarantined file: {e}")));
+            }
+            _ => record.quarantined = None,
+        }
+        // The program is gone, so its block would only hit a later program
+        // installed at the same place.
+        match firewall::unblock(&record.filter_ids) {
+            Ok(()) => {
+                record.filter_ids.clear();
+                record.info.offline = false;
+            }
+            Err(e) => record.info.note = Some(format!("Its file is deleted, but its internet block is still there: {e:#}.")),
+        }
+        state.store.forget(|r| r.info.id == id);
+        match self.publish(state) {
+            Ok(()) => Outcome::Ok(Response::Catches { catches: state.store.infos() }),
+            Err(e) => Outcome::Error(ProtoError::Internal(format!("{e:#}"))),
+        }
+    }
+
     fn revoke(&self, path: &str, sha256: Option<&str>) -> Outcome {
         let mut guard = self.state.lock().expect("guard lock");
         let Some(state) = guard.as_mut() else {
@@ -522,10 +600,10 @@ impl Shared {
         }
         // A run that was let through is watched again.
         let store = &state.store;
-        state.caught.retain(|_, id| {
-            !store.records.iter().any(|r| {
-                r.info.id == *id && r.info.state == CatchState::Allowed && r.info.path.eq_ignore_ascii_case(path)
-            })
+        state.caught.retain(|process, id| match store.records.iter().find(|r| r.info.id == *id) {
+            Some(r) => !(r.info.state == CatchState::Allowed && r.info.path.eq_ignore_ascii_case(path)),
+            // Taken off the history: only the running program can tell.
+            None => !process::image_path(process.pid).is_some_and(|p| p.as_os_str().eq_ignore_ascii_case(path)),
         });
         if let Err(e) = state.store.save(&store_path()) {
             return Outcome::Error(ProtoError::Internal(format!("cannot save the change: {e:#}")));
@@ -646,6 +724,26 @@ fn release_launcher(record: &mut Record) -> anyhow::Result<()> {
         record.launcher = None;
     }
     Ok(())
+}
+
+/// Closes the self test's program, lifts its block and drops its record. Also
+/// run at start, in case a test was cut short.
+fn drop_tests(store: &mut CatchStore) {
+    store.records.retain_mut(|record| {
+        if !record.test {
+            return true;
+        }
+        if let Err(e) = close(record) {
+            tracing::warn!("the test program is still open: {e:#}");
+        }
+        match firewall::unblock(&record.filter_ids) {
+            Ok(()) => false,
+            Err(e) => {
+                tracing::error!("the test program's block is still there: {e:#}");
+                true
+            }
+        }
+    });
 }
 
 fn release_owned(
@@ -900,6 +998,7 @@ mod tests {
                     signed: None,
                     motw: None,
                     is_shared_runtime: false,
+                    quarantined: false,
                 },
                 started: id + 10,
                 suspension_pending: false,
@@ -909,6 +1008,7 @@ mod tests {
                 filter_ids: vec![],
                 quarantined: None,
                 sha256: None,
+                test: false,
                 launcher: None,
             });
         }

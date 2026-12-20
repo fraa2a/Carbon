@@ -8,6 +8,7 @@
 
 #![windows_subsystem = "windows"]
 
+mod programs;
 mod shell;
 mod tray_exit;
 mod view;
@@ -16,7 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use carbon_client::{AppState, ClientHandle, Request};
+use carbon_client::{AppState, ClientHandle, Request, Response, TestReport};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 
@@ -70,18 +71,34 @@ struct Settings {
 
 fn main() {
     // A second launch only asks this one to show its window.
-    if !shell::claim_single_instance(|| {
+    let show = || {
         if let Some(app) = APP.get() {
             let handle = app.clone();
             let _ = app.run_on_main_thread(move || shell::bring_up(&handle));
         }
+    };
+    // An elevated relaunch waits for the copy it replaces to close.
+    let tries = if std::env::args().any(|arg| arg == shell::REPLACE_FLAG) { 50 } else { 1 };
+    if !(0..tries).any(|attempt| {
+        std::thread::sleep(Duration::from_millis(if attempt == 0 { 0 } else { 100 }));
+        shell::claim_single_instance(show)
     }) {
         return;
     }
     let start_in_tray = std::env::args().any(|arg| arg == shell::TRAY_FLAG);
 
     let result = tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![screen, send, settings, set_start_with_windows, open_logs])
+        .invoke_handler(tauri::generate_handler![
+            screen,
+            send,
+            run_test,
+            settings,
+            set_start_with_windows,
+            open_logs,
+            program_details,
+            show_in_folder,
+            restart_as_admin
+        ])
         .setup(move |app| {
             let handle = app.handle().clone();
             let _ = APP.set(handle.clone());
@@ -167,6 +184,35 @@ async fn send(shared: State<'_, Shared>, request: Request) -> Result<(), String>
         return Err("the app introduces itself on its own".into());
     }
     shared.client.request(request).await.map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Starts the harmless test program and waits for what Carbon did to it.
+#[tauri::command]
+async fn run_test(shared: State<'_, Shared>) -> Result<TestReport, String> {
+    match shared.client.request(Request::RunSafeTest).await {
+        Ok(Response::SafeTest { report }) => Ok(report),
+        Ok(_) => Err("the service gave an unexpected answer".into()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// The name and icon a program file carries, read off the UI thread.
+#[tauri::command]
+async fn program_details(path: String) -> programs::Details {
+    tauri::async_runtime::spawn_blocking(move || programs::details(path.as_ref())).await.unwrap_or_default()
+}
+
+#[tauri::command]
+fn show_in_folder(path: String) -> Result<(), String> {
+    programs::show_in_folder(path.as_ref()).map_err(|e| format!("Cannot open the folder: {e}"))
+}
+
+/// Opens a second, elevated Carbon and closes this one once Windows agreed.
+#[tauri::command]
+fn restart_as_admin(app: AppHandle) -> Result<(), String> {
+    shell::relaunch_elevated().map_err(|e| format!("Carbon was not opened as administrator: {e}"))?;
+    app.exit(0);
+    Ok(())
 }
 
 #[tauri::command]

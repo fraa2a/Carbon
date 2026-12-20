@@ -62,6 +62,7 @@ struct Settings {
     lists: BTreeMap<String, bool>,
     resolver: String,
     allowed: Vec<String>,
+    blocked: Vec<String>,
     stats: Stats,
 }
 
@@ -72,6 +73,7 @@ impl Default for Settings {
             lists: BTreeMap::new(),
             resolver: upstream::DEFAULT.to_owned(),
             allowed: Vec::new(),
+            blocked: Vec::new(),
             stats: Stats::default(),
         }
     }
@@ -153,6 +155,7 @@ impl Module for Shield {
         let stats = Arc::new(Mutex::new(std::mem::take(&mut settings.stats)));
         let filter = Arc::new(Filter::default());
         filter.set_allowed(settings.allowed.clone());
+        filter.set_blocked(settings.blocked.clone());
         let upstream = Arc::new(Upstream::new(resolver)?);
         let changed = Arc::new(AtomicBool::new(false));
         let downloads = reqwest::Client::builder()
@@ -280,6 +283,19 @@ impl Module for Shield {
         })
     }
 
+    /// Asks Carbon's own DNS server for a site on a loaded list. `None` while
+    /// the blocker is off or has no list to check with.
+    fn refuses_listed_site(&self) -> Option<bool> {
+        let site = self.shared.with(|inner| {
+            if !inner.settings.enabled {
+                return None;
+            }
+            let mut sites = inner.loaded.values().filter_map(|list| list.set.first());
+            sites.find(|site| matches!(inner.filter.judge(site), filter::Verdict::Block(_))).map(str::to_owned)
+        })??;
+        Some(server::refuses(&site).unwrap_or(false))
+    }
+
     fn handle(&self, request: &Request) -> Option<Reply> {
         let shared = self.shared.clone();
         let reply: Reply = match request.clone() {
@@ -316,36 +332,55 @@ impl Module for Shield {
                 shared.publish();
                 shared.info_outcome()
             }),
-            Request::SetSiteAllowed { domain, allowed } => Box::pin(async move {
-                let Some(domain) = clean_domain(&domain) else {
-                    return Outcome::Error(ProtoError::Invalid(format!("`{domain}` is not a site name")));
-                };
-                if let Err(e) = shared.change(|settings| {
-                    settings.allowed.retain(|site| *site != domain);
-                    if allowed {
-                        settings.allowed.push(domain.clone());
-                        settings.allowed.sort();
-                    }
-                }) {
-                    return Outcome::Error(ProtoError::Internal(e.to_string()));
-                }
-                shared.with(|inner| {
-                    inner.filter.set_allowed(inner.settings.allowed.clone());
-                    if allowed {
-                        inner.stats.lock().expect("stats lock").forget(&domain);
-                    }
-                });
-                forget_cached_answers().await;
-                shared.publish();
-                shared.info_outcome()
-            }),
+            Request::SetSiteAllowed { domain, allowed } => {
+                Box::pin(async move { shared.set_site(&domain, allowed.then_some(OwnRule::Allow)).await })
+            }
+            Request::SetSiteBlocked { domain, blocked } => {
+                Box::pin(async move { shared.set_site(&domain, blocked.then_some(OwnRule::Block)).await })
+            }
             _ => return None,
         };
         Some(reply)
     }
 }
 
+/// What the user wants for a site of their own list.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OwnRule {
+    Allow,
+    Block,
+}
+
 impl Shared {
+    /// Puts a site on one of the user's two lists, never on both; `None`
+    /// takes it off.
+    async fn set_site(&self, domain: &str, rule: Option<OwnRule>) -> Outcome {
+        let Some(domain) = clean_domain(domain) else {
+            return Outcome::Error(ProtoError::Invalid(format!("`{domain}` is not a site name")));
+        };
+        if let Err(e) = self.change(|settings| {
+            for (list, kind) in [(&mut settings.allowed, OwnRule::Allow), (&mut settings.blocked, OwnRule::Block)] {
+                list.retain(|site| *site != domain);
+                if rule == Some(kind) {
+                    list.push(domain.clone());
+                    list.sort();
+                }
+            }
+        }) {
+            return Outcome::Error(ProtoError::Internal(e.to_string()));
+        }
+        self.with(|inner| {
+            inner.filter.set_allowed(inner.settings.allowed.clone());
+            inner.filter.set_blocked(inner.settings.blocked.clone());
+            if rule == Some(OwnRule::Allow) {
+                inner.stats.lock().expect("stats lock").forget(&domain);
+            }
+        });
+        forget_cached_answers().await;
+        self.publish();
+        self.info_outcome()
+    }
+
     /// Runs `f` on the running state; `None` before the module started.
     fn with<R>(&self, f: impl FnOnce(&mut Inner) -> R) -> Option<R> {
         self.inner.lock().expect("shield lock").as_mut().map(f)
@@ -536,7 +571,7 @@ fn state(inner: &Inner) -> ShieldState {
     if inner.starting {
         return ShieldState::Limited("Preparing filter lists.".into());
     }
-    if !lists::ALL.iter().any(|spec| inner.settings.list_enabled(spec)) {
+    if inner.settings.blocked.is_empty() && !lists::ALL.iter().any(|spec| inner.settings.list_enabled(spec)) {
         return ShieldState::Limited("No filter lists selected.".into());
     }
     let missing = missing_lists(inner);
@@ -595,6 +630,7 @@ fn info(inner: &Inner) -> ShieldInfo {
         blocked_today,
         recent,
         allowed: inner.settings.allowed.clone(),
+        blocked: inner.settings.blocked.clone(),
     }
 }
 

@@ -98,7 +98,9 @@ impl Engine {
             (Some(i), true, Ok(())) => {
                 let entry = &self.store.planted[i];
                 let health = inspect(entry);
-                let refresh = (health.missing && !health.changed) || (replant && health.changed);
+                let refresh = (health.missing && !health.changed)
+                    || (replant && health.changed)
+                    || (!health.changed && in_opera_itself(entry));
                 if !refresh {
                     let state = if health.changed { PlacementState::Changed } else { PlacementState::Armed };
                     return placement(location(entry), state, Some(entry.planted_at));
@@ -111,8 +113,9 @@ impl Engine {
                 }
                 self.plant(spec, user, &placement)
             }
-            (None, false, _) => placement(String::new(), PlacementState::Disabled, None),
-            (None, true, Err(reason)) => placement(String::new(), PlacementState::Skipped { reason }, None),
+            (None, false, Ok(())) => placement(String::new(), PlacementState::Disabled, None),
+            // Said even for a bait turned off: turning it on would do nothing.
+            (None, _, Err(reason)) => placement(String::new(), PlacementState::Skipped { reason }, None),
             (None, true, Ok(())) => self.plant(spec, user, &placement),
         }
     }
@@ -193,6 +196,13 @@ impl Engine {
         anyhow::ensure!(pending == 0, "Retry cleanup for {pending} unreadable or busy bait files");
         Ok((removed, kept))
     }
+}
+
+/// Up to 0.1.1 the Opera bait took the place of Opera's own files, which Opera
+/// would open once installed. It now lives in a profile Opera never opens.
+fn in_opera_itself(entry: &Planted) -> bool {
+    entry.bait == catalog::OPERA
+        && entry.files.iter().any(|f| f.path.parent().is_some_and(|dir| dir.ends_with("Opera Stable")))
 }
 
 struct Health {

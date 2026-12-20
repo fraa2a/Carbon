@@ -1,42 +1,64 @@
-import { useEffect, useRef, useState } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import { createRoot } from "react-dom/client";
 import { Toaster } from "react-hot-toast";
+import { Tooltip } from "radix-ui";
 import {
-  LayoutDashboard,
-  Layers3,
-  Globe2,
-  Network,
-  History,
-  Settings2,
-  Minus,
-  Square,
-  Copy,
-  X,
-  RefreshCw,
-  LockKeyhole,
-} from "lucide-react";
-import { desktop, errorToast, useActions, useSnapshot } from "./bridge";
+  desktop,
+  errorToast,
+  useActions,
+  useSnapshot,
+  type PageName,
+  type Snapshot,
+} from "./bridge";
+import { Empty, Loading, Tip } from "./components/common";
 import { Button } from "./components/ui/button";
-import { pages, type Page } from "./pages";
+import { Icon, type IconName } from "./icons";
+import { pages } from "./pages";
+import { AdminButton } from "./pages/overview";
 import "../style.css";
 
-const nav = {
-  Overview: LayoutDashboard,
-  Baits: Layers3,
-  Network: Globe2,
-  Apps: Network,
-  History,
-  Settings: Settings2,
-};
-const info: Record<Page, string> = {
-  Overview: "",
-  Baits: "Decoy files and their current placement.",
-  Network: "System DNS activity, filters and provider.",
-  Apps: "Manage network access for programs on this device.",
-  History: "Review unexpected file access and earlier decisions.",
-  Settings: "Desktop preferences and service information.",
-};
+const nav: Array<{
+  page: PageName;
+  label: string;
+  icon: IconName;
+  active: IconName;
+}> = [
+  { page: "Overview", label: "Overview", icon: "home", active: "home-bold" },
+  { page: "Baits", label: "Baits", icon: "decoy", active: "decoy-bold" },
+  { page: "Sites", label: "Site blocker", icon: "sites", active: "sites-bold" },
+  { page: "Apps", label: "Apps", icon: "apps", active: "apps-bold" },
+  {
+    page: "History",
+    label: "History",
+    icon: "history",
+    active: "history-bold",
+  },
+  {
+    page: "Settings",
+    label: "Settings",
+    icon: "settings",
+    active: "settings-bold",
+  },
+];
+
+/** The few words at the end of a sidebar item. */
+function metaOf(page: PageName, s: Snapshot) {
+  if (page === "Baits" && s.baits) {
+    const placed = s.baits.filter((b) => b.planted).length;
+    return placed ? `${placed} on` : "Off";
+  }
+  if (page === "Sites" && s.shield) return s.shield.on ? "On" : "Off";
+  return "";
+}
+
 const win = desktop?.window.getCurrentWindow();
+
 function Frame() {
   const [maximized, setMaximized] = useState(false);
   useEffect(() => {
@@ -59,119 +81,135 @@ function Frame() {
           aria-label="Minimize"
           onClick={() => win?.minimize().catch(errorToast)}
         >
-          <Minus />
+          <Icon name="window-minimize" />
         </button>
         <button
           aria-label={maximized ? "Restore window" : "Maximize"}
           onClick={() => win?.toggleMaximize().catch(errorToast)}
         >
-          {maximized ? <Copy /> : <Square />}
+          <Icon name={maximized ? "window-restore" : "window-maximize"} />
         </button>
         <button
           aria-label="Close to tray"
           onClick={() => win?.close().catch(errorToast)}
         >
-          <X />
+          <Icon name="close" />
         </button>
       </div>
     </header>
   );
 }
+
+function Sidebar({
+  page,
+  go,
+  s,
+}: {
+  page: PageName;
+  go: (page: PageName) => void;
+  s: Snapshot | null;
+}) {
+  const list = useRef<HTMLElement>(null);
+  const [top, setTop] = useState(0);
+  // The highlight slides to the current item, also when the window resizes.
+  useLayoutEffect(() => {
+    const element = list.current!;
+    const place = () =>
+      setTop(
+        element.querySelector<HTMLElement>("[aria-current]")?.offsetTop ?? 0,
+      );
+    place();
+    const watch = new ResizeObserver(place);
+    watch.observe(element);
+    return () => watch.disconnect();
+  }, [page]);
+  return (
+    <nav
+      aria-label="Main"
+      ref={list}
+      style={{ "--at": top + "px" } as CSSProperties}
+    >
+      {nav.map(({ page: name, label, icon, active }) => {
+        const current = page === name;
+        const meta = s ? metaOf(name, s) : "";
+        const waiting = name === "History" ? (s?.waiting ?? 0) : 0;
+        return (
+          <Tip key={name} label={label} side="right">
+            <button
+              aria-label={waiting ? `${label}, ${waiting} waiting` : label}
+              aria-current={current ? "page" : undefined}
+              onClick={() => go(name)}
+            >
+              <Icon name={current ? active : icon} />
+              <span>{label}</span>
+              {meta && <small>{meta}</small>}
+              {waiting > 0 && <b>{waiting}</b>}
+            </button>
+          </Tip>
+        );
+      })}
+    </nav>
+  );
+}
+
 function App() {
   const { snapshot: s, error, retry } = useSnapshot();
-  const [page, go] = useState<Page>("Overview");
+  const [page, go] = useState<PageName>("Overview");
   const actions = useActions();
   const content = useRef<HTMLElement>(null);
-  const prev = useRef<number | null>(null);
+  const seen = useRef<number | null>(null);
   useEffect(() => {
     const id =
       s?.catch_alert?.id ?? (s?.read_only && s.review_needed ? -1 : null);
-    if (id !== null && prev.current !== id) go("Overview");
-    prev.current = id;
+    if (id !== null && seen.current !== id) go("Overview");
+    seen.current = id;
   }, [s?.catch_alert?.id, s?.read_only, s?.review_needed]);
   useEffect(() => {
     content.current?.scrollTo(0, 0);
   }, [page]);
+
+  const offline = !!error || !s || s.service_tone !== "good";
+  const manage = !offline && !s?.read_only;
   const View = pages[page];
-  const disabled = !!error || !s || s.service_tone !== "good";
-  const manage = !disabled && !s?.read_only;
+  const open = manage || page === "Overview" || page === "Settings";
   return (
-    <>
+    <Tooltip.Provider delayDuration={300}>
       <Frame />
       <div className="shell">
-        <aside>
-          <nav aria-label="Main">
-            {(Object.keys(nav) as Page[]).map((name) => {
-              const Icon = nav[name];
-              return (
-                <button
-                  key={name}
-                  title={name}
-                  aria-label={name}
-                  aria-current={page === name ? "page" : undefined}
-                  onClick={() => go(name)}
-                >
-                  <Icon />
-                  <span>{name}</span>
-                  {name === "History" && manage && !!s?.waiting && (
-                    <b>{s.waiting}</b>
-                  )}
-                </button>
-              );
-            })}
-          </nav>
-        </aside>
+        <Sidebar page={page} go={go} s={manage ? s : null} />
         <main ref={content}>
           <div className="page" key={page}>
-            <div className="title">
-              <div>
-                <h1>{page}</h1>
-                {info[page] && <p>{info[page]}</p>}
-              </div>
-              {manage && page === "Baits" && (
-                <Button
-                  variant="outline"
-                  disabled={actions.busy("check")}
-                  onClick={() =>
-                    actions.send(
-                      "check",
-                      { type: "check_baits" },
-                      "Bait check complete",
-                    )
+            {error ? (
+              <div role="alert">
+                <Empty
+                  icon="warning"
+                  title="Carbon could not start its window"
+                  action={
+                    <Button variant="outline" onClick={retry}>
+                      Retry
+                    </Button>
                   }
                 >
-                  <RefreshCw
-                    className={actions.busy("check") ? "animate-spin" : ""}
-                  />
-                  {actions.busy("check") ? "Checking" : "Check now"}
-                </Button>
-              )}
-            </div>
-            {error ? (
-              <div className="callout warn" role="alert">
-                {error}
-                <Button variant="outline" onClick={retry}>
-                  Retry
-                </Button>
+                  {error}
+                </Empty>
               </div>
             ) : !s ? (
-              <p role="status">Connecting to the Carbon service…</p>
-            ) : !manage && page !== "Settings" && page !== "Overview" ? (
-              <div className="callout warn">
-                <LockKeyhole />
-                <div>
-                  <h2>
-                    {disabled ? "Waiting for service" : "Health-only session"}
-                  </h2>
-                  <p>
-                    {disabled
-                      ? s.detail
-                      : "Exit Carbon from the tray, then open it as administrator to view private activity or change settings."}
-                  </p>
-                </div>
-              </div>
+              <Loading>Reaching the Carbon service</Loading>
+            ) : open ? (
+              <View s={s} actions={actions} go={go} manage={manage} />
+            ) : offline ? (
+              <Empty icon="server" title={s.headline}>
+                {s.detail}
+              </Empty>
             ) : (
-              <View s={s} actions={actions} go={go} />
+              <Empty
+                icon="lock"
+                title="Administrator only"
+                action={<AdminButton actions={actions} />}
+              >
+                What Carbon finds and how it is set up stay hidden from other
+                programs on this PC.
+              </Empty>
             )}
           </div>
         </main>
@@ -179,20 +217,15 @@ function App() {
       <Toaster
         position="bottom-right"
         gutter={10}
+        containerStyle={{ bottom: 24, right: 24 }}
         toastOptions={{
           duration: 3200,
-          style: {
-            background: "#252525",
-            color: "#f8fafc",
-            border: "1px solid #3C3C3C",
-            borderRadius: "2px",
-            fontSize: "12px",
-            overflowWrap: "anywhere",
-          },
-          success: { iconTheme: { primary: "#78d39a", secondary: "#1E1E1E" } },
+          className: "toast",
+          success: { iconTheme: { primary: "#75d79a", secondary: "#151515" } },
+          error: { iconTheme: { primary: "#ff8989", secondary: "#151515" } },
         }}
       />
-    </>
+    </Tooltip.Provider>
   );
 }
 createRoot(document.getElementById("app")!).render(<App />);

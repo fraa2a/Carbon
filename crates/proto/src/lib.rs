@@ -17,6 +17,7 @@ mod catches;
 mod framing;
 #[cfg(feature = "io")]
 pub mod io;
+mod selftest;
 mod shield;
 mod status;
 
@@ -26,6 +27,7 @@ pub use baits::{BaitCategory, BaitInfo, Placement, PlacementState};
 pub use catches::{CatchAction, CatchInfo, CatchState, TrustedInfo};
 pub use shield::{BlockedSite, ShieldInfo, ShieldList, ShieldResolver, ShieldState};
 pub use framing::{FrameError, MAX_FRAME_BYTES, decode_frame, encode_frame};
+pub use selftest::TestReport;
 pub use status::{AvStatus, ModuleHealth, ModuleState, Protection, ServiceStatus};
 
 use serde::{Deserialize, Serialize};
@@ -34,7 +36,7 @@ use serde::{Deserialize, Serialize};
 pub const PIPE_NAME: &str = r"\\.\pipe\carbon";
 
 /// Bumped whenever a change would break an older front end.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// Only interactive, local sessions. Returns redacted health and no private data.
 pub const STATUS_PIPE: &str = r"\\.\pipe\carbon-status";
@@ -55,6 +57,8 @@ pub enum Request {
     ListBaits,
     /// Turns one catalog bait on (plant it) or off (remove what was planted).
     SetBaitEnabled { id: String, enabled: bool },
+    /// The same for every bait in the catalog at once.
+    SetAllBaitsEnabled { enabled: bool },
     /// Rewrites a bait's files, including ones something changed.
     ReplantBait { id: String },
     /// Runs the bait health check now instead of waiting for the next one.
@@ -63,6 +67,12 @@ pub enum Request {
     ListCatches,
     /// The user's decision about one catch.
     ResolveCatch { id: u64, action: CatchAction },
+    /// Takes a decided catch off the history. A file in quarantine stays there.
+    ForgetCatch { id: u64 },
+    /// Takes every decided catch off the history, except files in quarantine.
+    ClearHistory,
+    /// Deletes a quarantined file for good, with its history entry.
+    DeleteQuarantined { id: u64 },
     GetShield,
     SetShieldEnabled { enabled: bool },
     /// Turns one blocklist on or off.
@@ -72,6 +82,9 @@ pub enum Request {
     /// Unblocks a site and everything under it (`allowed: true`), or takes
     /// it off the user's list again.
     SetSiteAllowed { domain: String, allowed: bool },
+    /// Blocks a site and everything under it (`blocked: true`), or takes it
+    /// off the user's list again.
+    SetSiteBlocked { domain: String, blocked: bool },
     /// Programs that used the network, busiest first.
     ListApps,
     /// Cuts a program off the internet (`blocked: true`) or gives it back.
@@ -90,7 +103,8 @@ pub enum Request {
     SetAgentsEnabled { enabled: bool },
     SetAgentEnabled { id: String, enabled: bool },
     SetAgentMode { mode: AgentMode },
-    /// Checks that opening a bait is still detected, harming nothing.
+    /// Starts a harmless program that opens a bait, and reports what Carbon
+    /// did to it. Cleans up after itself.
     RunSafeTest,
 }
 
@@ -125,7 +139,7 @@ pub enum Response {
     Apps { apps: Vec<AppInfo> },
     Trusted { trusted: Vec<TrustedInfo> },
     Agents { agents: AgentsInfo },
-    SafeTest { triggered: bool, detail: String },
+    SafeTest { report: TestReport },
 }
 
 /// Pushed by the service without being asked, to every connected front end.

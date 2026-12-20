@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Context;
-use hickory_proto::op::{Message, MessageType, ResponseCode};
+use hickory_proto::op::{Message, MessageType, Query, ResponseCode};
+use hickory_proto::rr::{Name, RecordType};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 
@@ -114,6 +115,19 @@ async fn serve_tcp_client(mut stream: TcpStream, answerer: Arc<Answerer>) {
     }
 }
 
+/// Asks the server above for `site`, as Windows would. `true` when it answers
+/// that the site does not exist.
+pub fn refuses(site: &str) -> anyhow::Result<bool> {
+    let mut query = Message::query();
+    query.add_query(Query::query(Name::from_ascii(format!("{site}."))?, RecordType::A));
+    let socket = StdUdpSocket::bind("127.0.0.1:0")?;
+    socket.set_read_timeout(Some(Duration::from_secs(3)))?;
+    socket.send_to(&query.to_vec()?, "127.0.0.1:53")?;
+    let mut buffer = [0u8; 4096];
+    let (size, _) = socket.recv_from(&mut buffer)?;
+    Ok(Message::from_vec(&buffer[..size])?.metadata.response_code == ResponseCode::NXDomain)
+}
+
 impl Answerer {
     /// The reply to one DNS message, `None` to stay silent (not a question).
     /// `udp`: the reply must fit the size the asker accepts over UDP.
@@ -130,7 +144,7 @@ impl Answerer {
         self.stats.lock().expect("stats lock").looked_up();
         match self.filter.judge(&name) {
             Verdict::Block(list) => {
-                self.stats.lock().expect("stats lock").blocked(&name, list.title);
+                self.stats.lock().expect("stats lock").blocked(&name, list);
                 self.changed.store(true, Ordering::Relaxed);
                 return reply_with(&request, ResponseCode::NXDomain);
             }

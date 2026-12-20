@@ -197,6 +197,10 @@ impl DomainSet {
         self.starts.len()
     }
 
+    pub fn first(&self) -> Option<&str> {
+        (!self.starts.is_empty()).then(|| self.entry(0))
+    }
+
     fn entry(&self, index: usize) -> &str {
         let start = self.starts[index] as usize;
         let end = self.starts.get(index + 1).map_or(self.text.len(), |&e| e as usize);
