@@ -35,9 +35,9 @@ const WINDOWS_HOSTS: &[&str] = &[
     "write.exe",
 ];
 
-/// Runtimes and tools many programs share, wherever they are installed. The
-/// thief is the script they run, so their file is never put in quarantine or
-/// blocked from the internet.
+/// Runtimes and tools many programs share. The thief is the script they run,
+/// so a genuine one (see [`Rules::is_genuine_runtime`]) is never put in
+/// quarantine or blocked from the internet.
 const SHARED_RUNTIMES: &[&str] = &[
     "python.exe",
     "python3.exe",
@@ -68,6 +68,8 @@ pub enum Verdict {
 
 pub struct Rules {
     windows_dir: PathBuf,
+    /// Only administrators write there.
+    install_dirs: Vec<PathBuf>,
     defender_dirs: Vec<PathBuf>,
     own_pid: u32,
 }
@@ -79,6 +81,11 @@ impl Rules {
         let program_files = env("ProgramFiles", r"C:\Program Files");
         Rules {
             windows_dir: env("SystemRoot", r"C:\Windows"),
+            install_dirs: vec![
+                program_files.clone(),
+                env("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+                env("ProgramW6432", r"C:\Program Files"),
+            ],
             defender_dirs: vec![
                 program_data.join(r"Microsoft\Windows Defender"),
                 program_files.join("Windows Defender"),
@@ -86,6 +93,12 @@ impl Rules {
             ],
             own_pid: std::process::id(),
         }
+    }
+
+    /// A runtime's name proves nothing: a stealer can be called `node.exe`.
+    /// It counts as one only when signed or installed for all users.
+    pub fn is_genuine_runtime(&self, path: &Path, signed: Option<bool>) -> bool {
+        signed == Some(true) || self.install_dirs.iter().any(|dir| starts_with(path, dir))
     }
 
     /// `trusted` is true when the user let this exact program run before.
@@ -133,6 +146,7 @@ mod tests {
     fn rules() -> Rules {
         Rules {
             windows_dir: PathBuf::from(r"C:\Windows"),
+            install_dirs: vec![PathBuf::from(r"C:\Program Files")],
             defender_dirs: vec![PathBuf::from(r"C:\ProgramData\Microsoft\Windows Defender")],
             own_pid: 1000,
         }
@@ -168,6 +182,16 @@ mod tests {
         assert!(shared(r"C:\Users\x\AppData\Local\Temp\python.exe"));
         assert!(!shared(r"C:\x\node.exe.stealer.exe"));
         assert!(!shared(r"C:\Windows\System32\cmd.exe"));
+    }
+
+    #[test]
+    fn an_unsigned_runtime_outside_install_folders_is_not_exempt() {
+        let r = rules();
+        let spoof = Path::new(r"C:\Users\x\AppData\Local\Temp\node.exe");
+        assert!(!r.is_genuine_runtime(spoof, Some(false)));
+        assert!(!r.is_genuine_runtime(spoof, None));
+        assert!(r.is_genuine_runtime(spoof, Some(true)));
+        assert!(r.is_genuine_runtime(Path::new(r"C:\Program Files\nodejs\node.exe"), Some(false)));
     }
 
     #[test]
