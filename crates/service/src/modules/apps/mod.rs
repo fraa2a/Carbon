@@ -297,6 +297,7 @@ fn list(inner: &mut Inner) -> Vec<AppInfo> {
         .seen
         .iter()
         .map(|(key, seen)| AppInfo {
+            udp_ports: 0,
             path: seen.path.clone(),
             name: display_name(&seen.path),
             connections: seen.connections,
@@ -313,6 +314,7 @@ fn list(inner: &mut Inner) -> Vec<AppInfo> {
     for (key, rule) in &inner.rules.blocked {
         if !inner.seen.contains_key(key) {
             apps.push(AppInfo {
+                udp_ports: 0,
                 path: rule.path.clone(),
                 name: display_name(&rule.path),
                 connections: 0,
