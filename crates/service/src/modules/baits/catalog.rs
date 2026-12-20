@@ -27,14 +27,13 @@ pub enum How {
         /// The files to write. Only called after `fits` passed.
         build: fn(&UserEnv) -> anyhow::Result<Vec<PlannedFile>>,
     },
-    /// A fake profile folder inside a Chromium browser the user really has.
-    /// The browser only opens profiles listed in its Local State, so it never
-    /// opens this one; stealers walk every folder.
+    /// A fake, extra profile folder where a Chromium browser keeps its own,
+    /// whether the browser is installed or not. The browser only opens
+    /// profiles listed in its Local State, so it never opens this one, today
+    /// or if it is installed later; stealers walk every folder.
     ChromiumProfile {
-        /// The vendor folder and program, e.g. `Google\Chrome` and `chrome.exe`.
-        /// Profiles live in the vendor's `User Data` under `%LOCALAPPDATA%`,
-        /// the program in its `Application` folder, per user or machine-wide.
-        browser: Browser,
+        /// Where the browser keeps its profiles.
+        profiles: fn(&UserEnv) -> PathBuf,
     },
 }
 
@@ -49,7 +48,7 @@ impl BaitSpec {
     pub fn fits(&self, user: &UserEnv) -> Result<(), String> {
         match &self.how {
             How::Custom { fits, .. } => fits(user),
-            How::ChromiumProfile { browser } => chromium_user_data(user, browser).map(|_| ()),
+            How::ChromiumProfile { .. } => Ok(()),
         }
     }
 
@@ -57,9 +56,8 @@ impl BaitSpec {
     pub fn build(&self, user: &UserEnv) -> anyhow::Result<Vec<PlannedFile>> {
         match &self.how {
             How::Custom { build, .. } => build(user),
-            How::ChromiumProfile { browser } => {
-                let root = chromium_user_data(user, browser).map_err(anyhow::Error::msg)?;
-                let profile = free_profile_dir(&root);
+            How::ChromiumProfile { profiles } => {
+                let profile = free_profile_dir(&profiles(user));
                 let name = profile.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 Ok(vec![
                     file(profile.join("Login Data"), fake::chromium_login_data()?),
@@ -169,43 +167,23 @@ pub fn all() -> &'static [BaitSpec] {
             },
         },
         // ---- Browsers ----------------------------------------------------
-        chromium("chrome-profile", "Chrome profile", CHROME),
-        chromium("edge-profile", "Edge profile", EDGE),
-        chromium("brave-profile", "Brave profile", BRAVE),
-        chromium("vivaldi-profile", "Vivaldi profile", Browser { vendor: "Vivaldi", exe: "vivaldi.exe", name: "Vivaldi" }),
-        chromium(
-            "yandex-profile",
-            "Yandex profile",
-            Browser { vendor: r"Yandex\YandexBrowser", exe: "browser.exe", name: "Yandex Browser" },
-        ),
-        BaitSpec {
-            id: "opera-profile",
-            title: "Opera profile",
-            blurb: "Stealers read saved Opera logins straight from its folder.",
-            category: Browsers,
-            default_on: true,
-            warning: Some("If you install Opera later, it may open this fake profile before Carbon retires it."),
-            how: How::Custom {
-                fits: |u| absent(u, &["Opera Stable", "Opera GX"], &[u.local.join(r"Programs\Opera\opera.exe")], "Opera"),
-                build: |u| {
-                    let dir = u.roaming.join(r"Opera Software\Opera Stable");
-                    Ok(vec![
-                        file(dir.join("Login Data"), fake::chromium_login_data()?),
-                        file(dir.join("Web Data"), fake::chromium_web_data()?),
-                    ])
-                },
-            },
-        },
+        chromium("chrome-profile", "Chrome profile", |u| CHROME.user_data(u)),
+        chromium("edge-profile", "Edge profile", |u| EDGE.user_data(u)),
+        chromium("brave-profile", "Brave profile", |u| BRAVE.user_data(u)),
+        chromium("vivaldi-profile", "Vivaldi profile", |u| u.local.join(r"Vivaldi\User Data")),
+        chromium("yandex-profile", "Yandex profile", |u| u.local.join(r"Yandex\YandexBrowser\User Data")),
+        chromium(OPERA, "Opera profile", |u| u.roaming.join(r"Opera Software\Opera Stable")),
         BaitSpec {
             id: "firefox-profile",
             title: "Firefox profile",
-            blurb: "Fake saved logins in a Firefox profile Firefox never opens.",
+            blurb: "An extra profile with fake saved logins. Thieves copy every profile, Firefox never opens this one.",
             category: Browsers,
             default_on: true,
             warning: None,
             how: How::Custom {
-                // Without an entry in profiles.ini, Firefox never opens the folder.
-                fits: |u| present(&u.roaming.join(r"Mozilla\Firefox\profiles.ini"), "Firefox"),
+                // Without an entry in profiles.ini, Firefox never opens the
+                // folder, now or if it is installed later.
+                fits: |_| Ok(()),
                 build: |u| {
                     let name = format!("{}.default-release-1", fake::chars(8, b"abcdefghijklmnopqrstuvwxyz0123456789"));
                     let dir = u.roaming.join(r"Mozilla\Firefox\Profiles").join(name);
@@ -224,9 +202,9 @@ pub fn all() -> &'static [BaitSpec] {
             default_on: true,
             warning: None,
             how: How::Custom {
-                fits: |u| first_chromium(u).map(|_| ()),
+                fits: |_| Ok(()),
                 build: |u| {
-                    let profile = free_profile_dir(&first_chromium(u).map_err(anyhow::Error::msg)?);
+                    let profile = free_profile_dir(&metamask_user_data(u));
                     let store = profile.join(r"Local Extension Settings\nkbihfbeogaeaoehlefnkodbefgpgknn");
                     Ok(vec![
                         file(profile.join("Preferences"), fake::chromium_preferences("Crypto")),
@@ -393,25 +371,46 @@ pub fn all() -> &'static [BaitSpec] {
     CATALOG
 }
 
-pub struct Browser {
+/// The vendor folder and program, e.g. `Google\Chrome` and `chrome.exe`.
+struct Browser {
     vendor: &'static str,
     exe: &'static str,
-    name: &'static str,
 }
 
-const CHROME: Browser = Browser { vendor: r"Google\Chrome", exe: "chrome.exe", name: "Chrome" };
-const EDGE: Browser = Browser { vendor: r"Microsoft\Edge", exe: "msedge.exe", name: "Edge" };
-const BRAVE: Browser = Browser { vendor: r"BraveSoftware\Brave-Browser", exe: "brave.exe", name: "Brave" };
+const CHROME: Browser = Browser { vendor: r"Google\Chrome", exe: "chrome.exe" };
+const EDGE: Browser = Browser { vendor: r"Microsoft\Edge", exe: "msedge.exe" };
+const BRAVE: Browser = Browser { vendor: r"BraveSoftware\Brave-Browser", exe: "brave.exe" };
 
-const fn chromium(id: &'static str, title: &'static str, browser: Browser) -> BaitSpec {
+impl Browser {
+    /// Profiles live here under `%LOCALAPPDATA%`.
+    fn user_data(&self, user: &UserEnv) -> PathBuf {
+        user.local.join(self.vendor).join("User Data")
+    }
+
+    /// Installed and has run. A `Local State` file alone proves nothing (other
+    /// bait tools plant fake ones), so the program itself must be there too,
+    /// per user or machine-wide.
+    fn in_use(&self, user: &UserEnv) -> bool {
+        let program = Path::new(self.vendor).join("Application").join(self.exe);
+        self.user_data(user).join("Local State").is_file()
+            && [Some(user.local.clone()), env_dir("ProgramFiles"), env_dir("ProgramFiles(x86)")]
+                .into_iter()
+                .flatten()
+                .any(|base| base.join(&program).is_file())
+    }
+}
+
+pub const OPERA: &str = "opera-profile";
+
+const fn chromium(id: &'static str, title: &'static str, profiles: fn(&UserEnv) -> PathBuf) -> BaitSpec {
     BaitSpec {
         id,
         title,
-        blurb: "A fake profile next to your real ones. Stealers take every profile, the browser never opens this one.",
+        blurb: "An extra profile with fake saved logins. Thieves copy every profile, the browser never opens this one.",
         category: BaitCategory::Browsers,
         default_on: true,
         warning: None,
-        how: How::ChromiumProfile { browser },
+        how: How::ChromiumProfile { profiles },
     }
 }
 
@@ -422,32 +421,13 @@ fn file(path: PathBuf, content: impl Into<Vec<u8>>) -> PlannedFile {
 /// Browsers that can hold the MetaMask profile, in order of preference.
 const METAMASK_BROWSERS: &[Browser] = &[EDGE, CHROME, BRAVE];
 
-/// The browser's real data folder, when the browser is installed and has run.
-/// A `Local State` file alone proves nothing (other bait tools plant fake
-/// ones), so the program itself must be there too.
-fn chromium_user_data(user: &UserEnv, browser: &Browser) -> Result<PathBuf, String> {
-    let program = Path::new(browser.vendor).join("Application").join(browser.exe);
-    let installed = [Some(user.local.clone()), env_dir("ProgramFiles"), env_dir("ProgramFiles(x86)")]
-        .into_iter()
-        .flatten()
-        .any(|base| base.join(&program).is_file());
-    let root = user.local.join(browser.vendor).join("User Data");
-    if installed && root.join("Local State").is_file() {
-        Ok(root)
-    } else {
-        Err(format!("You don't use {}", browser.name))
-    }
-}
-
 fn env_dir(name: &str) -> Option<PathBuf> {
     std::env::var_os(name).map(PathBuf::from)
 }
 
-fn first_chromium(user: &UserEnv) -> Result<PathBuf, String> {
-    METAMASK_BROWSERS
-        .iter()
-        .find_map(|browser| chromium_user_data(user, browser).ok())
-        .ok_or_else(|| "You don't use Edge, Chrome or Brave".into())
+/// The first of them in use, else Chrome's folder, where thieves look first.
+fn metamask_user_data(user: &UserEnv) -> PathBuf {
+    METAMASK_BROWSERS.iter().find(|browser| browser.in_use(user)).unwrap_or(&CHROME).user_data(user)
 }
 
 /// A `Profile N` folder nothing uses yet. Starts at 7 so it does not take
@@ -473,9 +453,4 @@ fn folder(folder: &Folder) -> anyhow::Result<&Path> {
 /// `Ok` when the app is not installed, so it will never read the bait.
 fn absent(user: &UserEnv, names: &[&str], exes: &[PathBuf], app: &str) -> Result<(), String> {
     if user.has_app(names, exes) { Err(format!("You have {app} installed")) } else { Ok(()) }
-}
-
-/// `Ok` when the app's own file exists, so the user really has it.
-fn present(proof: &Path, app: &str) -> Result<(), String> {
-    if proof.exists() { Ok(()) } else { Err(format!("You don't use {app}")) }
 }

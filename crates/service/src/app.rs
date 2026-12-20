@@ -24,6 +24,7 @@ pub async fn run(shutdown: impl Future<Output = ()>) -> anyhow::Result<()> {
         modules: modules.clone().into(),
         bait_index: Default::default(),
         dns_names: Default::default(),
+        test: Default::default(),
     };
 
     for module in &modules {

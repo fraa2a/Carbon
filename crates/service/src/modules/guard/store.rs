@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use carbon_proto::{CatchInfo, TrustedInfo};
+use carbon_proto::{CatchInfo, CatchState, TrustedInfo};
 use serde::{Deserialize, Serialize};
 
 use crate::system::process::ProcessRef;
@@ -43,6 +43,9 @@ pub struct Record {
     /// SHA-256 of the program file, when it could be read.
     #[serde(default)]
     pub sha256: Option<String>,
+    /// Carbon's own test program: never shown, dropped when the test ends.
+    #[serde(default)]
+    pub test: bool,
     /// The program that started it, frozen with it until the user decides.
     #[serde(default)]
     pub launcher: Option<ProcessRef>,
@@ -111,7 +114,27 @@ impl CatchStore {
 
     /// Newest first, as front ends show them.
     pub fn infos(&self) -> Vec<CatchInfo> {
-        self.records.iter().rev().map(|r| r.info.clone()).collect()
+        self.records
+            .iter()
+            .rev()
+            .filter(|r| !r.test)
+            .map(|r| CatchInfo { quarantined: r.quarantined.is_some(), ..r.info.clone() })
+            .collect()
+    }
+
+    /// Drops the decided catches `wanted` picks, except programs Carbon still
+    /// holds: in quarantine or cut off the internet. Their entry is the only
+    /// way to let them go. Returns how many were dropped.
+    pub fn forget(&mut self, wanted: impl Fn(&Record) -> bool) -> usize {
+        let before = self.records.len();
+        self.records.retain(|r| {
+            let held = r.info.state == CatchState::Waiting
+                || r.decision_pending.is_some()
+                || r.quarantined.is_some()
+                || !r.filter_ids.is_empty();
+            held || r.test || !wanted(r)
+        });
+        before - self.records.len()
     }
 }
 

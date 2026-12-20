@@ -100,7 +100,17 @@ impl Module for Baits {
             }),
             Request::SetBaitEnabled { id, enabled } => Box::pin(async move {
                 if catalog::find(&id).is_none() { return unknown(&id); }
-                Shared::check(shared, None, Some((id, enabled))).await
+                Shared::check(shared, None, Some((vec![id], enabled))).await
+            }),
+            Request::SetAllBaitsEnabled { enabled } => Box::pin(async move {
+                // Baits with a warning sit next to real data: each is turned
+                // on by hand.
+                let ids = catalog::all()
+                    .iter()
+                    .filter(|spec| !enabled || spec.warning.is_none())
+                    .map(|spec| spec.id.to_owned())
+                    .collect();
+                Shared::check(shared, None, Some((ids, enabled))).await
             }),
             _ => return None,
         };
@@ -111,15 +121,17 @@ impl Module for Baits {
 impl Shared {
     /// Runs a health check on a blocking thread (it reads and writes files),
     /// then tells every front end.
-    async fn check(shared: Arc<Shared>, replant: Option<String>, toggle: Option<(String, bool)>) -> Outcome {
+    async fn check(shared: Arc<Shared>, replant: Option<String>, toggle: Option<(Vec<String>, bool)>) -> Outcome {
         let _refresh = shared.checks.lock().await;
         let worker = shared.clone();
         let result = tokio::task::spawn_blocking(move || {
             let users = system::users()?;
             let mut engine = worker.engine.lock().expect("bait lock");
             let engine = engine.as_mut().ok_or_else(|| anyhow::anyhow!("baits are not started"))?;
-            if let Some((id,enabled)) = toggle {
-                anyhow::ensure!(engine.set_enabled(&id,enabled), "Unknown bait");
+            if let Some((ids, enabled)) = toggle {
+                for id in ids {
+                    anyhow::ensure!(engine.set_enabled(&id, enabled), "Unknown bait");
+                }
             }
             let check = engine.check(&users, replant.as_deref());
             Ok::<_, anyhow::Error>((check, engine.planted_files()))
@@ -138,7 +150,7 @@ impl Shared {
                     None if check.baits.iter().any(|b| b.placements.iter().any(|p| p.state == carbon_proto::PlacementState::Changed)) =>
                         ModuleState::Degraded { reason: "A bait has changed. Check its location before replanting.".into() },
                     None if !check.baits.iter().any(|b| b.placements.iter().any(|p| p.state.is_armed())) =>
-                        ModuleState::Degraded { reason: "No baits in place".into() },
+                        ModuleState::Stopped,
                     None => ModuleState::Running,
                 };
                 (Outcome::Ok(Response::Baits { baits: check.baits, checked_at: Some(unix_now()) }), health)

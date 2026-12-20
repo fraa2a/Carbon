@@ -41,6 +41,9 @@ pub struct CatchInfo {
     /// never quarantined or cut off the internet.
     #[serde(default)]
     pub is_shared_runtime: bool,
+    /// Its file is in Carbon's quarantine and can be put back.
+    #[serde(default)]
+    pub quarantined: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

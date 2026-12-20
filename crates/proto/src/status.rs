@@ -31,7 +31,7 @@ pub enum Protection {
     Protected,
     /// At least one module is degraded or stopped, none failed.
     Partial,
-    /// At least one module failed.
+    /// At least one module failed, or neither baits nor the site blocker is on.
     AtRisk,
 }
 
@@ -39,7 +39,8 @@ impl Protection {
     /// Derives the overall state from the modules, so the service and every
     /// front end agree on it.
     pub fn from_modules(modules: &[ModuleHealth]) -> Self {
-        if modules.iter().any(|m| matches!(m.state, ModuleState::Failed { .. })) {
+        let off = |id: &str| modules.iter().any(|m| m.id == id && m.state == ModuleState::Stopped);
+        if modules.iter().any(|m| matches!(m.state, ModuleState::Failed { .. })) || (off("baits") && off("shield")) {
             Protection::AtRisk
         } else if modules.iter().all(|m| matches!(m.state, ModuleState::Running)) {
             Protection::Protected

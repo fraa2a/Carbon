@@ -35,6 +35,10 @@ const WINDOWS_HOSTS: &[&str] = &[
     "write.exe",
 ];
 
+/// Folders under Windows that any program can write to, so being there proves
+/// nothing.
+const USER_WRITABLE: &[&str] = &["Temp", "Tasks", "Tracing", r"System32\spool\drivers\color"];
+
 /// Runtimes and tools many programs share. The thief is the script they run,
 /// so a genuine one (see [`Rules::is_genuine_runtime`]) is never put in
 /// quarantine or blocked from the internet.
@@ -119,7 +123,7 @@ impl Rules {
             return Verdict::Ignore("the user trusts it");
         }
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_ascii_lowercase();
-        if starts_with(path, &self.windows_dir) {
+        if starts_with(path, &self.windows_dir) && !USER_WRITABLE.iter().any(|dir| starts_with(path, &self.windows_dir.join(dir))) {
             return if WINDOWS_HOSTS.contains(&name.as_str()) {
                 Verdict::Act { windows_host: true, shared_runtime: false }
             } else {
@@ -168,6 +172,7 @@ mod tests {
         );
         let other = Verdict::Act { windows_host: false, shared_runtime: false };
         assert_eq!(judge(r"C:\Users\x\AppData\Local\Temp\stealer.exe"), other);
+        assert_eq!(judge(r"C:\Windows\Temp\svchost.exe"), other);
         // A folder that only looks like the Windows folder is not it.
         assert_eq!(judge(r"C:\WindowsApps\x.exe"), other);
     }

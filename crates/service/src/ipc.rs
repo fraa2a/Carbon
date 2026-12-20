@@ -148,6 +148,10 @@ fn is_sensitive(request: &Request) -> bool {
         request,
         Request::SetShieldEnabled { enabled: false }
             | Request::SetBaitEnabled { enabled: false, .. }
+            | Request::SetAllBaitsEnabled { enabled: false }
+            | Request::ForgetCatch { .. }
+            | Request::ClearHistory
+            | Request::DeleteQuarantined { .. }
             | Request::ResolveCatch { .. }
             | Request::RevokeTrust { .. }
             | Request::SetAgentsEnabled { .. }
@@ -155,6 +159,7 @@ fn is_sensitive(request: &Request) -> bool {
             | Request::SetAgentMode { .. }
             | Request::SetShieldList { .. }
             | Request::SetSiteAllowed { .. }
+            | Request::SetSiteBlocked { .. }
             | Request::SetAppBlocked { .. }
     )
 }

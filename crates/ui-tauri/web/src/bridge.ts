@@ -2,36 +2,45 @@ import { useEffect, useRef, useState } from "react";
 import toast from "react-hot-toast";
 
 export type Tone = "good" | "neutral" | "warn" | "bad";
-type Bait = {
+export type BaitKind =
+  "files" | "browsers" | "wallets" | "apps" | "credentials";
+export type Bait = {
   id: string;
-  section: string;
+  kind: BaitKind;
   title: string;
   blurb: string;
   location: string;
-  state: string;
-  tone: Tone;
   enabled: boolean;
   changed: boolean;
+  planted: boolean;
+  reason: string;
   warning: string;
 };
+export type Fate = "waiting" | "quarantined" | "closed" | "trusted" | "allowed";
 export type Entry = {
   id: number;
+  at: number;
   process: string;
   what: string;
+  ago: string;
   path: string;
-  state: string;
+  fate: Fate;
+  held: boolean;
+  done: string;
   note: string;
-  tone: Tone;
-  waiting: boolean;
-  removed: boolean;
+  parent: string;
+  cmdline: string;
+  hash: string;
+  signed: boolean | null;
+  downloaded: boolean;
+  shared: boolean;
 };
-type Shield = {
+export type Shield = {
   on: boolean;
   state: string;
   tone: Tone;
-  blocked: string;
-  lookups: string;
-  share: number;
+  blocked_today: string;
+  lookups_today: string;
   lists: Array<{
     id: string;
     title: string;
@@ -39,7 +48,7 @@ type Shield = {
     meta: string;
     enabled: boolean;
   }>;
-  recent: Array<{ domain: string; detail: string }>;
+  blocked: string[];
   allowed: string[];
   resolvers: Array<{
     id: string;
@@ -48,16 +57,34 @@ type Shield = {
     chosen: boolean;
   }>;
 };
-type AppRow = {
+export type AppRow = {
   path: string;
   name: string;
-  detail: string;
-  hosts: string;
+  status: string;
+  connections: number;
+  hosts: string[];
   online: boolean;
+  listening: boolean;
+  windows: boolean;
   blocked: boolean;
   can_block: boolean;
   note: string;
 };
+export type Agents = {
+  on: boolean;
+  strict: boolean;
+  agents: Array<{
+    id: string;
+    name: string;
+    status: string;
+    path: string;
+    tone: Tone;
+    enabled: boolean;
+  }>;
+  bypasses: Array<{ title: string; detail: string }>;
+};
+export type PageName =
+  "Overview" | "Baits" | "Sites" | "Apps" | "History" | "Settings";
 export type Snapshot = {
   revision: number;
   read_only: boolean;
@@ -68,33 +95,55 @@ export type Snapshot = {
   service: string;
   service_tone: Tone;
   modules: Array<{ id: string; name: string; state: string; tone: Tone }>;
-  round: null | {
-    when: string;
-    elapsed: number;
-    stations: Array<{ label: string; count: string; marks: string[] }>;
-  };
-  alert: null | { title: string; detail: string; bait_id: string };
+  problems: Array<{
+    title: string;
+    detail: string;
+    tone: Tone;
+    page: PageName;
+  }>;
+  av_line: string;
+  av_on: boolean;
+  agents: Agents | null;
+  trusted: Array<{ path: string; sha256: string; detail: string }> | null;
   watching: boolean;
-  armed: number;
+  baits_checked: string;
   baits: Bait[] | null;
-  catch_alert: null | { id: number; title: string; detail: string };
+  catch_alert: Entry | null;
   waiting: number;
   history: Entry[] | null;
   shield: Shield | null;
   apps: AppRow[] | null;
 };
-type Request =
-  | { type: "check_baits" }
+/** What the safe test saw. `null` means that step was not checked. */
+export type TestReport = {
+  bait: string | null;
+  caught_in_ms: number | null;
+  frozen: boolean | null;
+  offline: boolean | null;
+  site_blocked: boolean | null;
+  problem: string | null;
+};
+export type CatchAction = "allow" | "remove" | "kill" | "unfreeze_once";
+export type Request =
+  | { type: "check_baits" | "clear_history" }
   | {
-      type: "set_bait_enabled" | "set_shield_list";
+      type: "set_bait_enabled" | "set_shield_list" | "set_agent_enabled";
       id: string;
       enabled: boolean;
     }
+  | {
+      type:
+        "set_all_baits_enabled" | "set_shield_enabled" | "set_agents_enabled";
+      enabled: boolean;
+    }
+  | { type: "set_agent_mode"; mode: "strict" | "permissive" }
   | { type: "replant_bait" | "set_shield_resolver"; id: string }
-  | { type: "resolve_catch"; id: number; action: "allow" | "remove" }
-  | { type: "set_shield_enabled"; enabled: boolean }
+  | { type: "resolve_catch"; id: number; action: CatchAction }
+  | { type: "forget_catch" | "delete_quarantined"; id: number }
   | { type: "set_app_blocked"; path: string; blocked: boolean }
-  | { type: "set_site_allowed"; domain: string; allowed: boolean };
+  | { type: "set_site_allowed"; domain: string; allowed: boolean }
+  | { type: "set_site_blocked"; domain: string; blocked: boolean }
+  | { type: "revoke_trust"; path: string; sha256?: string };
 
 interface Desktop {
   core: {
@@ -166,20 +215,66 @@ export function useSnapshot() {
 export function useActions() {
   const running = useRef(new Set<string>());
   const [pending, setPending] = useState(new Set<string>());
-  async function send(key: string, request: Request, message: string) {
-    if (!desktop || running.current.has(key)) return;
+  /** Runs one job per key at a time. Resolves to whether it worked. */
+  async function run(key: string, job: () => Promise<unknown>, done?: string) {
+    if (!desktop || running.current.has(key)) return false;
     running.current.add(key);
     setPending(new Set(running.current));
     try {
-      await desktop.core.invoke("send", { request });
-      toast.success(message);
+      await job();
+      if (done) toast.success(done);
+      return true;
     } catch (e) {
       errorToast(e);
+      return false;
     } finally {
       running.current.delete(key);
       setPending(new Set(running.current));
     }
   }
-  return { send, busy: (key: string) => pending.has(key) };
+  const send = (key: string, request: Request, done?: string) =>
+    run(key, () => desktop!.core.invoke("send", { request }), done);
+  return { run, send, busy: (key: string) => pending.has(key) };
 }
 export type Actions = ReturnType<typeof useActions>;
+
+export const showInFolder = (path: string) =>
+  desktop?.core.invoke("show_in_folder", { path }).catch(errorToast);
+
+type Program = { title: string; icon: string };
+const unknown: Program = { title: "", icon: "" };
+const programs = new Map<string, Promise<Program>>();
+function readProgram(path: string) {
+  let found = programs.get(path);
+  if (!found) {
+    found = desktop!.core
+      .invoke<{ title: string; icon: number[] }>("program_details", { path })
+      .then(({ title, icon }) => ({
+        title,
+        icon: icon.length
+          ? "data:image/png;base64," + btoa(String.fromCharCode(...icon))
+          : "",
+      }))
+      // A program whose file cannot be read keeps its plain name.
+      .catch(() => unknown);
+    programs.set(path, found);
+  }
+  return found;
+}
+/** Names and icons of program files, filled in once Windows answers. */
+export function usePrograms(paths: string[]) {
+  const [known, setKnown] = useState<Record<string, Program>>({});
+  const key = paths.join("|");
+  useEffect(() => {
+    let live = true;
+    void Promise.all(
+      paths
+        .filter(Boolean)
+        .map(async (path) => [path, await readProgram(path)] as const),
+    ).then((all) => live && setKnown(Object.fromEntries(all)));
+    return () => {
+      live = false;
+    };
+  }, [key]);
+  return (path: string) => known[path] ?? unknown;
+}

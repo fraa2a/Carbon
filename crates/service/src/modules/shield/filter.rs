@@ -2,11 +2,15 @@
 
 use std::sync::{Arc, RwLock};
 
-use super::lists::{self, ListSpec, LoadedList};
+use super::lists::{self, LoadedList};
+
+/// What the user's own blocks are called in the counts.
+const OWN_LIST: &str = "Your sites";
 
 pub enum Verdict {
     Pass,
-    Block(&'static ListSpec),
+    /// Refused, with the title of the list that asked for it.
+    Block(&'static str),
     /// Firefox asks this name to learn whether the network filters DNS; a
     /// "no such site" answer keeps it from switching to its own DNS and
     /// skipping the lists. Not counted as a blocked site.
@@ -22,6 +26,8 @@ pub struct Filter {
     lists: RwLock<Vec<Arc<LoadedList>>>,
     /// Sites the user unblocked, lowercase.
     allowed: RwLock<Vec<String>>,
+    /// Sites the user blocked, lowercase.
+    blocked: RwLock<Vec<String>>,
 }
 
 impl Filter {
@@ -33,19 +39,32 @@ impl Filter {
         *self.allowed.write().expect("filter lock") = allowed;
     }
 
+    pub fn set_blocked(&self, blocked: Vec<String>) {
+        *self.blocked.write().expect("filter lock") = blocked;
+    }
+
     /// `name` must be lowercase, without the final dot.
     pub fn judge(&self, name: &str) -> Verdict {
         if name == FIREFOX_CANARY {
             return Verdict::Canary;
         }
-        let allowed = self.allowed.read().expect("filter lock");
-        if lists::parents(name).any(|parent| allowed.iter().any(|site| site == parent)) {
-            return Verdict::Pass;
+        // The user's own sites win over the lists, and the closest one wins:
+        // blocking `example.com` can still leave `mail.example.com` open.
+        {
+            let allowed = self.allowed.read().expect("filter lock");
+            let blocked = self.blocked.read().expect("filter lock");
+            for parent in lists::parents(name) {
+                if allowed.iter().any(|site| site == parent) {
+                    return Verdict::Pass;
+                }
+                if blocked.iter().any(|site| site == parent) {
+                    return Verdict::Block(OWN_LIST);
+                }
+            }
         }
-        drop(allowed);
         let lists = self.lists.read().expect("filter lock");
         match lists.iter().find(|list| list.set.covers(name)) {
-            Some(list) => Verdict::Block(list.spec),
+            Some(list) => Verdict::Block(list.spec.title),
             None => Verdict::Pass,
         }
     }
@@ -116,5 +135,16 @@ mod tests {
         assert!(matches!(filter.judge("x.ads1.example.com"), Verdict::Pass));
         assert!(matches!(filter.judge("ads2.example.com"), Verdict::Block(_)));
         assert!(matches!(filter.judge("use-application-dns.net"), Verdict::Canary));
+    }
+
+    #[test]
+    fn the_closest_of_the_users_sites_wins() {
+        let filter = Filter::default();
+        filter.set_blocked(vec!["example.com".into(), "ads.open.net".into()]);
+        filter.set_allowed(vec!["mail.example.com".into(), "open.net".into()]);
+        assert!(matches!(filter.judge("www.example.com"), Verdict::Block(_)));
+        assert!(matches!(filter.judge("in.mail.example.com"), Verdict::Pass));
+        assert!(matches!(filter.judge("x.ads.open.net"), Verdict::Block(_)));
+        assert!(matches!(filter.judge("notexample.com"), Verdict::Pass));
     }
 }
