@@ -2,7 +2,7 @@ name: Windows checks
 on:
   pull_request:
   push:
-    branches: [ui-tauri]
+    branches: [main]
   workflow_dispatch:
 
 permissions:

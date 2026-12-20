@@ -7,6 +7,13 @@ $stage = Join-Path $env:ProgramFiles ('Carbon.stage.' + [guid]::NewGuid())
 $previous = Join-Path $env:ProgramFiles 'Carbon.previous'
 $data = Join-Path $env:ProgramData 'Carbon'
 $files = @('carbon.exe', 'carbon-svc.exe', 'uninstall.ps1')
+$optionalFiles = @('update.ps1', 'manifest.json')
+$copyFiles = @($files)
+foreach ($opt in $optionalFiles) {
+    if (Test-Path -LiteralPath (Join-Path $source $opt) -PathType Leaf) {
+        $copyFiles += $opt
+    }
+}
 $app = Join-Path $target 'carbon.exe'
 $svc = Join-Path $target 'carbon-svc.exe'
 $manifest = Get-Content -Raw -LiteralPath (Join-Path $source 'manifest.json') | ConvertFrom-Json
@@ -61,7 +68,7 @@ if ($hadTarget) {
     Assert-RegularPath $target
     foreach ($item in (Get-ChildItem -LiteralPath $target -Force)) {
         Assert-RegularPath $item.FullName
-        if ($item.PSIsContainer -or $item.Name -notin $files) {
+        if ($item.PSIsContainer -or $item.Name -notin ($files + $optionalFiles)) {
             throw "Unexpected item in the install directory: $($item.Name). Nothing replaced."
         }
     }
@@ -73,12 +80,14 @@ $restart = $service -and $service.Status -ne 'Stopped'
 $swapped = $false
 $moved = $false
 try {
-    foreach ($file in $files) {
+    foreach ($file in $copyFiles) {
         $inputPath = Join-Path $source $file
         Assert-RegularPath $inputPath
         Copy-Item -LiteralPath $inputPath -Destination $stage
-        $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $stage $file)).Hash
-        if ($hash -ne $manifest.files.$file) { throw "Package integrity check failed for $file" }
+        if ($file -ne 'manifest.json') {
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $stage $file)).Hash
+            if ($hash -ne $manifest.files.$file) { throw "Package integrity check failed for $file" }
+        }
     }
     Get-Process carbon -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $app } | Stop-Process -Force
     if ($restart) {
@@ -120,7 +129,7 @@ try {
 } finally {
     # Staging contains only the three known files created above.
     if (Test-Path -LiteralPath $stage) {
-        foreach ($file in $files) {
+        foreach ($file in ($files + $optionalFiles)) {
             $staged = Join-Path $stage $file
             if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged -Force }
         }
@@ -128,7 +137,7 @@ try {
     }
 }
 if ($moved) {
-    foreach ($file in $files) {
+    foreach ($file in ($files + $optionalFiles)) {
         $old = Join-Path $previous $file
         if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Force }
     }

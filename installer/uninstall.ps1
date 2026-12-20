@@ -20,7 +20,7 @@ if (Get-ItemProperty -LiteralPath $key -Name Carbon -ErrorAction SilentlyContinu
     Remove-ItemProperty -LiteralPath $key -Name Carbon
 }
 # Explicit names only. Do not delete unknown user files or run hidden cleanup.
-foreach ($file in @($app, $svc, (Join-Path $target 'uninstall.ps1'))) {
+foreach ($file in @($app, $svc, (Join-Path $target 'uninstall.ps1'), (Join-Path $target 'update.ps1'), (Join-Path $target 'manifest.json'))) {
     if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force }
     if (Test-Path -LiteralPath $file) { throw "Cannot remove $file." }
 }
