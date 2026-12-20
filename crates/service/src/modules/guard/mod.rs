@@ -25,13 +25,12 @@ use carbon_proto::{
     AgentBypassEvent, CatchAction, CatchInfo, CatchState, Event, ModuleState, Outcome, ProtoError, Request, Response,
 };
 use ferrisetw::trace::UserTrace;
-use sha2::{Digest, Sha256};
 
 use super::{Module, ModuleContext, Reply};
 use crate::logging;
 use crate::modules::baits::system;
-use crate::system::process::{self, ProcessRef};
 use crate::system::firewall;
+use crate::system::process::{self, ProcessRef};
 use agents::{Agents, Bypass};
 use provenance::{Ancestor, ProcessFacts};
 use store::{CatchStore, Record, Trusted};
@@ -46,7 +45,14 @@ pub struct Guard {
 
 #[derive(Default)]
 struct Shared {
+    // Only the serialized blocking writer touches State. Reads use the
+    // last committed view, never waiting on a filesystem or firewall call.
     state: Mutex<Option<State>>,
+    // One expensive decision operation at a time; it does not block the
+    // capture writer or the read-only view. Stop drains this gate first.
+    decisions: Mutex<()>,
+    view: Mutex<Vec<CatchInfo>>,
+    stopping: std::sync::atomic::AtomicBool,
     /// Kept alive while the service runs; dropping it stops the session.
     trace: Mutex<Option<UserTrace>>,
     health: Mutex<Option<ModuleState>>,
@@ -81,7 +87,17 @@ impl Module for Guard {
     }
 
     fn start(&self, context: ModuleContext) -> anyhow::Result<()> {
-        let store = CatchStore::load(&store_path())?;
+        let mut store = CatchStore::load(&store_path())?;
+        let recovery = release_owned(&mut store, process::resume);
+        for record in &mut store.records {
+            if let Some(action) = record.decision_pending {
+                record.info.note = Some(format!(
+                    "Interrupted {action:?} operation. Retry that decision to finish."
+                ));
+            }
+        }
+        store.save(&store_path())?;
+        *self.shared.view.lock().expect("guard view") = store.infos();
         let (sink, mut touches) = tokio::sync::mpsc::unbounded_channel::<Touch>();
         let trace = watch::start(context.bait_index.clone(), sink, None);
         *self.shared.state.lock().expect("guard lock") = Some(State {
@@ -96,11 +112,18 @@ impl Module for Guard {
         let health = match trace {
             Ok(trace) => {
                 *self.shared.trace.lock().expect("guard lock") = Some(trace);
-                ModuleState::Running
+                match recovery {
+                    Ok(()) => ModuleState::Running,
+                    Err(e) => ModuleState::Degraded {
+                        reason: format!("Recovery pending: {e:#}"),
+                    },
+                }
             }
             Err(e) => {
                 tracing::error!("{e:#}");
-                ModuleState::Failed { reason: "Cannot watch files. Carbon needs to run as a Windows service.".into() }
+                ModuleState::Failed {
+                    reason: "Cannot watch files. Carbon needs to run as a Windows service.".into(),
+                }
             }
         };
         *self.shared.health.lock().expect("guard lock") = Some(health);
@@ -120,17 +143,46 @@ impl Module for Guard {
     }
 
     fn health(&self) -> ModuleState {
-        self.shared.health.lock().expect("guard lock").clone().unwrap_or(ModuleState::Stopped)
+        self.shared
+            .health
+            .lock()
+            .expect("guard lock")
+            .clone()
+            .unwrap_or(ModuleState::Stopped)
+    }
+
+    fn stop(&self) {
+        self.shared.stopping.store(true, std::sync::atomic::Ordering::Release);
+        drop(self.shared.trace.lock().expect("guard trace").take());
+        let _decision = self.shared.decisions.lock().expect("decision gate");
+        let mut slot = self.shared.state.lock().expect("guard writer");
+        if let Some(mut state) = slot.take() {
+            if let Err(e) = release_owned(&mut state.store, process::resume) {
+                tracing::error!("Guard recovery still pending: {e:#}");
+            }
+            if let Err(e) = state.store.save(&store_path()) {
+                tracing::error!("Cannot commit Guard cleanup: {e:#}");
+            }
+        }
+        *self.shared.health.lock().expect("guard health") = Some(ModuleState::Stopped);
+    }
+
+    fn review_needed(&self) -> bool {
+        self.shared
+            .view
+            .lock()
+            .expect("guard view")
+            .iter()
+            .any(|r| r.state == CatchState::Waiting)
     }
 
     fn summary(&self) -> Option<String> {
-        let state = self.shared.state.lock().expect("guard lock");
-        let state = state.as_ref()?;
-        let waiting = state.store.records.iter().filter(|r| r.info.state == CatchState::Waiting).count();
+        let view = self.shared.view.lock().expect("guard view");
+        let waiting = view.iter().filter(|r| r.state == CatchState::Waiting).count();
         Some(match waiting {
-            0 => format!("Watching {} bait files", state.context.bait_index.len()),
-            1 => "1 program stopped".to_owned(),
-            n => format!("{n} programs stopped"),
+            0 => "No pending decisions".into(),
+            1 => "1 program needs a decision".into(),
+            n => format!("{n} programs need a decision"),
         })
     }
 
@@ -138,8 +190,7 @@ impl Module for Guard {
         let shared = self.shared.clone();
         let reply: Reply = match request.clone() {
             Request::ListCatches => Box::pin(async move {
-                let state = shared.state.lock().expect("guard lock");
-                let catches = state.as_ref().map(|s| s.store.infos()).unwrap_or_default();
+                let catches = shared.view.lock().expect("guard view").clone();
                 Outcome::Ok(Response::Catches { catches })
             }),
             Request::ResolveCatch { id, action } => Box::pin(async move {
@@ -225,13 +276,34 @@ impl Shared {
     }
 
     fn on_touch(&self, touch: Touch) {
-        let mut guard = self.state.lock().expect("guard lock");
-        let Some(state) = guard.as_mut() else { return };
+        if self.stopping.load(std::sync::atomic::Ordering::Acquire) {
+            return;
+        }
 
         let Some(process) = process::identify(touch.pid) else {
-            tracing::warn!(pid = touch.pid, bait = touch.hit.bait_id, "a process opened a bait and was gone before it could be checked");
+            tracing::warn!(
+                pid = touch.pid,
+                bait = touch.hit.bait_id,
+                "a process opened a bait and was gone before it could be checked"
+            );
             return;
         };
+        if self
+            .state
+            .lock()
+            .expect("guard writer")
+            .as_ref()
+            .is_none_or(|s| s.caught.contains_key(&process))
+        {
+            return;
+        }
+        let path = process::image_path(touch.pid);
+        let sha256 = path.as_deref().and_then(file_sha256);
+        let mut guard = self.state.lock().expect("guard writer");
+        let Some(state) = guard.as_mut() else { return };
+        if self.stopping.load(std::sync::atomic::Ordering::Acquire) || process::identify(touch.pid) != Some(process) {
+            return;
+        }
         if let Some(id) = state.caught.get(&process) {
             tracing::debug!(pid = touch.pid, catch = id, "already caught");
             return;
@@ -241,10 +313,9 @@ impl Shared {
         if !touch.is_write_or_delete && state.bypassed.contains(&read) {
             return;
         }
-
-        let path = process::image_path(touch.pid);
-        let sha256 = path.as_deref().and_then(file_sha256);
-        let trusted = path.as_deref().is_some_and(|p| state.store.is_trusted(p, sha256.as_deref()));
+        let trusted = path
+            .as_deref()
+            .is_some_and(|p| state.store.is_trusted(p, sha256.as_deref()));
         let (windows_host, shared_runtime) = match state.rules.judge(touch.pid, path.as_deref(), trusted) {
             Verdict::Ignore(reason) => {
                 tracing::info!(pid = touch.pid, path = ?path, bait = touch.hit.bait_id, "bait opened, ignored: {reason}");
@@ -253,49 +324,20 @@ impl Shared {
             Verdict::Act { windows_host, shared_runtime } => (windows_host, shared_runtime),
         };
 
-        // Freeze first: every millisecond counts against a stealer.
-        let mut notes = Vec::new();
-        let frozen = match process::freeze(process) {
-            Ok(true) => true,
-            Ok(false) => {
-                notes.push("It closed before Carbon could freeze it.".to_owned());
-                false
-            }
-            Err(e) => {
-                notes.push(format!("Carbon could not freeze it: {e:#}."));
-                false
-            }
-        };
-        let facts = provenance::collect(process, path, sha256);
+        let facts = provenance::collect(process, path.clone(), sha256.clone());
         if let Some(bypass) = state.bypass(&facts, &touch) {
-            match if frozen { process::resume(process) } else { Ok(false) } {
-                Ok(_) => {
-                    if state.bypassed.len() >= 4096 {
-                        state.bypassed.clear();
-                    }
-                    state.bypassed.insert(read);
-                    state.record_bypass(bypass, &facts, &touch);
-                    return;
-                }
-                // Left frozen: report it, so the user can unfreeze it.
-                Err(e) => notes.push(format!("A coding agent may read this, but it could not be unfrozen: {e:#}.")),
+            if state.bypassed.len() >= 4096 {
+                state.bypassed.clear();
             }
+            state.bypassed.insert(read);
+            state.record_bypass(bypass, &facts, &touch);
+            return;
         }
+        let mut notes = Vec::new();
         let launcher = state.freeze_launcher(&facts, &mut notes);
         let shared_runtime =
             shared_runtime && facts.path.as_deref().is_some_and(|p| state.rules.is_genuine_runtime(p, facts.signed));
         let ProcessFacts { path, sha256, signed, motw, cmdline, parent_process, .. } = facts;
-        let mut filter_ids = Vec::new();
-        if shared_runtime {
-            tracing::warn!(pid = touch.pid, path = ?path, "a shared runtime opened a bait: it is frozen, but its file is never cut off or quarantined");
-        }
-        if let (Some(path), false) = (&path, windows_host || shared_runtime) {
-            match firewall::block(path, "Carbon: caught program") {
-                Ok(ids) => filter_ids = ids,
-                Err(e) => notes.push(format!("Carbon could not cut its internet: {e:#}.")),
-            }
-        }
-
         let id = state.store.next_id;
         state.store.next_id += 1;
         let process_name = path
@@ -312,9 +354,9 @@ impl Shared {
             bait: touch.hit.title.clone(),
             file: touch.hit.path.display().to_string(),
             state: CatchState::Waiting,
-            frozen,
-            offline: !filter_ids.is_empty(),
-            note: (!notes.is_empty()).then(|| notes.join(" ")),
+            frozen: false,
+            offline: false,
+            note: None,
             parent_process,
             cmdline,
             sha256: sha256.clone(),
@@ -322,16 +364,71 @@ impl Shared {
             motw,
             is_shared_runtime: shared_runtime,
         };
-        tracing::warn!(catch = id, pid = touch.pid, path = ?path, bait = touch.hit.bait_id, frozen, "caught a program opening a bait");
+        state.store.records.push(Record {
+            info,
+            started: process.started,
+            suspension_pending: true,
+            decision_pending: None,
+            windows_host,
+            shared_runtime,
+            filter_ids: vec![],
+            quarantined: None,
+            sha256,
+            launcher: None,
+        });
+        // Never acquire a hold without a durable identity and intent.
+        let checkpoint = state.store.save(&store_path());
+        let record = state.store.records.last_mut().expect("new catch");
+        match checkpoint {
+            Err(e) => notes.push(format!("Cannot checkpoint the hold: {e:#}.")),
+            Ok(()) => match process::freeze(process) {
+                Ok(true) => record.info.frozen = true,
+                Ok(false) => notes.push("Program closed before Carbon could pause it.".into()),
+                Err(e) => notes.push(format!("Cannot pause the program: {e:#}.")),
+            },
+        }
+        record.suspension_pending = false;
+        let record = state.store.records.last_mut().expect("new catch");
+        record.launcher = launcher;
+        if let Err(e) = state.store.save(&store_path()) {
+            let record = state.store.records.last_mut().expect("new catch");
+            if record.info.frozen {
+                match process::resume(process) {
+                    Ok(_) => record.info.frozen = false,
+                    Err(err) => notes.push(format!("Hold cleanup pending: {err:#}.")),
+                }
+            }
+            if let Some(launcher) = record.launcher.take() {
+                let _ = process::resume(launcher);
+            }
+            notes.push(format!("Cannot confirm hold on disk: {e:#}."));
+        }
+        let record = state.store.records.last_mut().expect("new catch");
+        if shared_runtime {
+            tracing::warn!(pid = touch.pid, path = ?path, "a shared runtime opened a bait: it is frozen, but its file is never cut off or quarantined");
+        }
+        if let (Some(path), false) = (&path, windows_host || shared_runtime) {
+            match firewall::block(path, "Carbon: caught program") {
+                Ok(ids) => record.filter_ids = ids,
+                Err(e) => notes.push(format!("Cannot isolate network access: {e:#}.")),
+            }
+        }
+        record.info.offline = !record.filter_ids.is_empty();
+        record.info.note = (!notes.is_empty()).then(|| notes.join(" "));
+        tracing::warn!(catch = id, frozen = record.info.frozen, "program opened a bait");
         state.caught.insert(process, id);
-        state.store.records.push(Record { info, started: process.started, windows_host, shared_runtime, filter_ids, quarantined: None, sha256, launcher });
-        state.publish();
+        let _ = self.publish(state);
         let status = state.context.status.clone();
         drop(guard);
         status.publish_if_changed();
     }
 
     fn resolve(&self, id: u64, action: CatchAction) -> Outcome {
+        let Ok(_decision) = self.decisions.try_lock() else {
+            return Outcome::Error(ProtoError::Internal(
+                "Another decision is in progress. Please retry.".into(),
+            ));
+        };
         let mut guard = self.state.lock().expect("guard lock");
         let Some(state) = guard.as_mut() else {
             return Outcome::Error(ProtoError::Internal("the guard is not running".into()));
@@ -339,6 +436,9 @@ impl Shared {
         let Some(record) = state.store.find_mut(id) else {
             return Outcome::Error(ProtoError::NotFound(format!("no catch with id {id}")));
         };
+        if self.stopping.load(std::sync::atomic::Ordering::Acquire) {
+            return Outcome::Error(ProtoError::Internal("Guard is shutting down".into()));
+        }
         if action == CatchAction::UnfreezeOnce && record.info.state != CatchState::Waiting {
             return Outcome::Error(ProtoError::Invalid("This catch was already decided.".into()));
         }
@@ -348,33 +448,62 @@ impl Shared {
                 "Windows programs that run other code cannot be trusted for good. Use Unfreeze once.".into(),
             ));
         }
-        let mut trust_changed = false;
+        if record.decision_pending.is_some_and(|pending| pending != action) {
+            return Outcome::Error(ProtoError::Invalid(
+                "Finish the pending decision before switching actions".into(),
+            ));
+        }
+        let previous = record.decision_pending.replace(action);
+        if let Err(e) = state.store.save(&store_path()) {
+            state.store.find_mut(id).expect("existing catch").decision_pending = previous;
+            return Outcome::Error(ProtoError::Internal(format!("Cannot checkpoint decision: {e:#}")));
+        }
+        let mut working = state.store.find_mut(id).expect("existing catch").clone();
+        drop(guard);
         let result = match action {
-            CatchAction::Remove => remove(record),
-            CatchAction::Allow => allow(record),
-            CatchAction::Kill => kill(record),
-            CatchAction::UnfreezeOnce => unfreeze_once(record),
+            CatchAction::Remove => remove(&mut working),
+            CatchAction::Allow => allow(&mut working),
+            CatchAction::Kill => kill(&mut working),
+            CatchAction::UnfreezeOnce => unfreeze_once(&mut working),
         };
+        let mut guard = self.state.lock().expect("guard writer");
+        let state = guard.as_mut().expect("stop drains in-flight decisions");
+        let record = state.store.find_mut(id).expect("existing catch");
+        *record = working;
+        if result.is_ok() {
+            record.decision_pending = None;
+            record.suspension_pending = false;
+        }
+        let mut trust_changed = false;
         if let Err(e) = &result {
+            if action == CatchAction::Remove && !quarantine_dir().join(format!("{id}.quarantined")).exists() {
+                record.decision_pending = None;
+            }
             tracing::error!(catch = id, "{action:?} failed: {e:#}");
             record.info.note = Some(format!("{e:#}."));
         } else if action == CatchAction::Allow && !record.info.path.is_empty() {
             let path = record.info.path.clone();
-            let trusted = Trusted { path: PathBuf::from(&path), sha256: record.sha256.clone(), added_at: unix_now() };
+            let trusted = Trusted {
+                path: PathBuf::from(&path),
+                sha256: record.sha256.clone(),
+                added_at: unix_now(),
+            };
             if trusted.sha256.is_none() {
                 record.info.note = Some("Carbon could not read its file, so it is not trusted from now on.".into());
             } else if !state.store.is_trusted(&trusted.path, trusted.sha256.as_deref()) {
                 state.store.trusted.push(trusted);
                 trust_changed = true;
             }
-            lift_earlier_blocks(&mut state.store.records, &path);
+            lift_earlier_blocks(&mut state.store.records, &path, id);
         }
-        state.publish();
+        let persisted = self.publish(state);
         if trust_changed {
             state.publish_trusted();
         }
-        let outcome = match result {
-            Ok(()) => Outcome::Ok(Response::Catches { catches: state.store.infos() }),
+        let outcome = match result.and(persisted) {
+            Ok(()) => Outcome::Ok(Response::Catches {
+                catches: state.store.infos(),
+            }),
             Err(e) => Outcome::Error(ProtoError::Internal(format!("{e:#}"))),
         };
         let status = state.context.status.clone();
@@ -406,17 +535,23 @@ impl Shared {
     }
 }
 
-impl State {
-    /// Saves the history and tells every front end. The caller then
-    /// refreshes the service status, after releasing the state lock: the
-    /// status asks this module for its summary, which takes the same lock.
-    fn publish(&self) {
-        if let Err(e) = self.store.save(&store_path()) {
+impl Shared {
+    fn publish(&self, state: &State) -> anyhow::Result<()> {
+        let result = state.store.save(&store_path());
+        if let Err(e) = &result {
             tracing::error!("cannot save the catch history: {e:#}");
+            *self.health.lock().expect("guard health") = Some(ModuleState::Degraded {
+                reason: "Catch history could not be saved. Check storage and retry.".into(),
+            });
         }
-        let _ = self.context.events.send(Event::CatchesChanged { catches: self.store.infos() });
+        let catches = state.store.infos();
+        *self.view.lock().expect("guard view") = catches.clone();
+        let _ = state.context.events.send(Event::CatchesChanged { catches });
+        result
     }
+}
 
+impl State {
     fn publish_agents(&self) {
         let _ = self.context.events.send(Event::AgentsChanged { agents: self.agents.info() });
     }
@@ -513,6 +648,47 @@ fn release_launcher(record: &mut Record) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn release_owned(
+    store: &mut CatchStore,
+    mut resume: impl FnMut(ProcessRef) -> anyhow::Result<bool>,
+) -> anyhow::Result<()> {
+    let mut errors = Vec::new();
+    for record in &mut store.records {
+        let process = ProcessRef {
+            pid: record.info.pid,
+            started: record.started,
+        };
+        if record.suspension_pending {
+            if process::identify(process.pid) == Some(process) {
+                record.info.note = Some("Interrupted hold: verify the program manually.".into());
+                errors.push(format!("catch {} has uncertain ownership", record.info.id));
+            } else {
+                record.suspension_pending = false;
+            }
+        } else if record.info.frozen {
+            match resume(process) {
+                Ok(_) => record.info.frozen = false,
+                Err(e) => errors.push(format!("catch {}: {e:#}", record.info.id)),
+            }
+        }
+        if let Some(launcher) = record.launcher {
+            match resume(launcher) {
+                Ok(_) => record.launcher = None,
+                Err(e) => errors.push(format!("catch {} launcher: {e:#}", record.info.id)),
+            }
+        }
+    }
+    anyhow::ensure!(errors.is_empty(), "{}", errors.join("; "));
+    Ok(())
+}
+
+pub fn release_holds() -> anyhow::Result<()> {
+    let mut store = CatchStore::load(&store_path())?;
+    let result = release_owned(&mut store, process::resume);
+    store.save(&store_path())?;
+    result
+}
+
 /// Closes the program and moves its file to quarantine. Windows' own programs
 /// and shared runtimes are only closed: others need their file.
 fn remove(record: &mut Record) -> anyhow::Result<()> {
@@ -523,8 +699,17 @@ fn remove(record: &mut Record) -> anyhow::Result<()> {
     release_launcher(record)?;
     let keep_file = record.windows_host || record.shared_runtime;
     if !keep_file && !record.info.path.is_empty() {
-        let stored = quarantine::put_away(Path::new(&record.info.path), &quarantine_dir(), &record.info.id.to_string())
-            .context("It is closed, but its file could not be moved to quarantine")?;
+        anyhow::ensure!(
+            record.sha256.is_some(),
+            "Cannot confirm this file still belongs to the catch"
+        );
+        let stored = quarantine::put_away(
+            Path::new(&record.info.path),
+            &quarantine_dir(),
+            &record.info.id.to_string(),
+            record.sha256.as_deref(),
+        )
+        .context("It is closed, but its file could not be moved to quarantine")?;
         record.quarantined = Some(stored);
     }
     record.info.state = CatchState::Removed;
@@ -546,7 +731,8 @@ fn kill(record: &mut Record) -> anyhow::Result<()> {
 /// Puts the file back if it was removed, then lets the program run.
 fn allow(record: &mut Record) -> anyhow::Result<()> {
     if let Some(stored) = &record.quarantined {
-        quarantine::restore(stored, Path::new(&record.info.path)).context("Its file could not be put back")?;
+        quarantine::restore(stored, Path::new(&record.info.path), record.sha256.as_deref())
+            .context("Its file could not be put back")?;
         record.quarantined = None;
     }
     release(record)?;
@@ -569,7 +755,10 @@ fn release(record: &mut Record) -> anyhow::Result<()> {
     record.filter_ids.clear();
     record.info.offline = false;
     if record.info.frozen {
-        let process = ProcessRef { pid: record.info.pid, started: record.started };
+        let process = ProcessRef {
+            pid: record.info.pid,
+            started: record.started,
+        };
         process::resume(process).context("It could not be unfrozen")?;
         record.info.frozen = false;
     }
@@ -579,8 +768,9 @@ fn release(record: &mut Record) -> anyhow::Result<()> {
 /// An earlier catch of the same program, even one the user removed, keeps
 /// its firewall block. Once the user lets the program run, lift them all:
 /// otherwise it would run but stay offline.
-fn lift_earlier_blocks(records: &mut [Record], path: &str) {
-    let same_program = |r: &&mut Record| !r.filter_ids.is_empty() && r.info.path.eq_ignore_ascii_case(path);
+fn lift_earlier_blocks(records: &mut [Record], path: &str, before: u64) {
+    let same_program =
+        |r: &&mut Record| r.info.id < before && !r.filter_ids.is_empty() && r.info.path.eq_ignore_ascii_case(path);
     for record in records.iter_mut().filter(same_program) {
         match firewall::unblock(&record.filter_ids) {
             Ok(()) => {
@@ -602,12 +792,14 @@ fn is_trusted_program(store: &CatchStore, path: &Path) -> bool {
 }
 
 fn file_sha256(path: &Path) -> Option<String> {
-    let bytes = std::fs::read(path).ok()?;
-    Some(hex::encode(Sha256::digest(&bytes)))
+    quarantine::digest(path).ok()
 }
 
 fn unix_now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// For uninstalling: lifts every firewall block Carbon added. Quarantined
@@ -656,7 +848,13 @@ pub fn watch_only(
         let path = process::image_path(touch.pid);
         let verdict = rules.judge(touch.pid, path.as_deref(), false);
         let what = if touch.is_write_or_delete { "changed" } else { "opened" };
-        println!("{} {what} by pid {} ({}): {verdict:?}", touch.hit.path.display(), touch.pid, path.map(|p| p.display().to_string()).unwrap_or_else(|| "unknown".into()));
+        println!(
+            "{} {what} by pid {} ({}): {verdict:?}",
+            touch.hit.path.display(),
+            touch.pid,
+            path.map(|p| p.display().to_string())
+                .unwrap_or_else(|| "unknown".into())
+        );
     }
     Ok(())
 }
@@ -677,5 +875,59 @@ mod tests {
         let host = Verdict::Act { windows_host: true, shared_runtime: false };
         assert!(!may(parent(9, r"C:\Windows\System32\cmd.exe"), &host));
         assert!(!may(parent(9, r"C:\Windows\explorer.exe"), &Verdict::Ignore("part of Windows")));
+    }
+
+    #[test]
+    fn release_attempts_every_owned_hold_and_keeps_failures_retryable() {
+        let mut store = CatchStore::default();
+        for id in 1..=3 {
+            store.records.push(Record {
+                info: CatchInfo {
+                    id,
+                    pid: id as u32,
+                    at: 0,
+                    process: "fixture".into(),
+                    path: "".into(),
+                    bait: "".into(),
+                    file: "".into(),
+                    state: CatchState::Waiting,
+                    frozen: id != 3,
+                    offline: false,
+                    note: None,
+                    parent_process: None,
+                    cmdline: None,
+                    sha256: None,
+                    signed: None,
+                    motw: None,
+                    is_shared_runtime: false,
+                },
+                started: id + 10,
+                suspension_pending: false,
+                decision_pending: None,
+                windows_host: false,
+                shared_runtime: false,
+                filter_ids: vec![],
+                quarantined: None,
+                sha256: None,
+                launcher: None,
+            });
+        }
+        let mut calls = vec![];
+        assert!(
+            release_owned(&mut store, |p| {
+                calls.push(p.started);
+                anyhow::ensure!(p.pid != 1, "busy");
+                Ok(false) // gone or replaced
+            })
+            .is_err()
+        );
+        assert_eq!(calls, [11, 12]);
+        release_owned(&mut store, |p| {
+            calls.push(p.started);
+            Ok(true)
+        })
+        .unwrap();
+        assert_eq!(calls, [11, 12, 11]);
+        assert!(store.records.iter().all(|r| !r.info.frozen));
     }
 }

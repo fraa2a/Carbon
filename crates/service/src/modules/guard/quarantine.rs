@@ -1,7 +1,10 @@
 //! Moves a caught program's file out of the way, in a form nothing can run,
 //! and puts it back if the user changes their mind.
 
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use sha2::{Digest, Sha256};
@@ -15,6 +18,11 @@ use windows::Win32::Security::Cryptography::{
 /// this PC can read it back.
 const MAGIC: &[u8] = b"CRBQ1";
 const HASH_LEN: usize = 32;
+// Keep compatibility for previously quarantined files.
+const KEY: u8 = 0xA5;
+
+const CHUNK: usize = 64 * 1024;
+const BUDGET: Duration = Duration::from_secs(60);
 
 /// Runs one of the two DPAPI calls over `input`.
 fn dpapi(input: &[u8], protect: bool) -> anyhow::Result<Vec<u8>> {
@@ -52,7 +60,7 @@ fn seal(program: &[u8]) -> anyhow::Result<Vec<u8>> {
 fn open(stored: &[u8]) -> anyhow::Result<Vec<u8>> {
     let Some(rest) = stored.strip_prefix(MAGIC) else {
         // Files stored by earlier versions have every byte flipped with 0xA5.
-        let program: Vec<u8> = stored.iter().map(|b| b ^ 0xA5).collect();
+        let program: Vec<u8> = stored.iter().map(|b| b ^ KEY).collect();
         if program.starts_with(b"MZ") {
             return Ok(program);
         }
@@ -66,43 +74,114 @@ fn open(stored: &[u8]) -> anyhow::Result<Vec<u8>> {
     Ok(program)
 }
 
-/// Moves `original` into `dir` as `<name>.quarantined`. Returns the stored
-/// copy's path. Retries the removal for a few seconds, because Windows keeps
-/// a program's file locked for a moment after it closes.
-pub fn put_away(original: &Path, dir: &Path, name: &str) -> anyhow::Result<PathBuf> {
-    std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
-    let stored = dir.join(format!("{name}.quarantined"));
-    let bytes = std::fs::read(original).with_context(|| format!("cannot read {}", original.display()))?;
-    std::fs::write(&stored, seal(&bytes)?).with_context(|| format!("cannot write {}", stored.display()))?;
-
-    let mut last_error = None;
-    for _ in 0..20 {
-        match std::fs::remove_file(original) {
-            Ok(()) => return Ok(stored),
-            Err(e) => last_error = Some(e),
-        }
-        std::thread::sleep(std::time::Duration::from_millis(250));
-    }
-    // The original stays; drop the copy so nothing is stored twice.
-    let _ = std::fs::remove_file(&stored);
-    Err(last_error.expect("loop ran")).with_context(|| format!("cannot remove {}", original.display()))
+fn digest_bytes(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
 }
 
-/// Puts the program back where it was. Refuses to overwrite a file that
-/// appeared there since.
-pub fn restore(stored: &Path, original: &Path) -> anyhow::Result<()> {
-    let bytes = open(&std::fs::read(stored).with_context(|| format!("cannot read {}", stored.display()))?)?;
-    if let Some(dir) = original.parent() {
-        std::fs::create_dir_all(dir)?;
+fn read_plain_hash(path: &Path, encoded: bool, start: Instant) -> anyhow::Result<String> {
+    anyhow::ensure!(start.elapsed() < BUDGET, "File operation timed out; retry later");
+    if encoded {
+        let stored = std::fs::read(path)?;
+        Ok(digest_bytes(&open(&stored)?))
+    } else {
+        let mut source = File::open(path)?;
+        let mut bytes = vec![0u8; CHUNK];
+        let mut hash = Sha256::new();
+        loop {
+            anyhow::ensure!(start.elapsed() < BUDGET, "File operation timed out; retry later");
+            let n = source.read(&mut bytes)?;
+            if n == 0 {
+                break;
+            }
+            hash.update(&bytes[..n]);
+        }
+        Ok(hex::encode(hash.finalize()))
     }
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(original)
-        .with_context(|| format!("cannot put back {}", original.display()))?;
-    std::io::Write::write_all(&mut file, &bytes)?;
+}
+
+pub fn digest(path: &Path) -> anyhow::Result<String> {
+    read_plain_hash(path, false, Instant::now())
+}
+
+struct Staging(PathBuf);
+impl Drop for Staging {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Publish complete bytes in the target directory without replacing a new file.
+/// A filesystem lacking hard links fails closed, leaving the source untouched.
+fn transfer(source: &Path, target: &Path, restoring: bool, expected: Option<&str>) -> anyhow::Result<()> {
+    let start = Instant::now();
+    let dir = target.parent().context("missing target directory")?;
+    std::fs::create_dir_all(dir)?;
+    if !source.try_exists()? {
+        // Retry after unlink but before the history was saved.
+        anyhow::ensure!(
+            expected.is_some_and(|sha| read_plain_hash(target, !restoring, start).as_deref().ok() == Some(sha)),
+            "Cannot verify the completed move; original is missing"
+        );
+        return Ok(());
+    }
+    let raw = std::fs::read(source)?;
+    let plain = if restoring { open(&raw)? } else { raw };
+    let hash = digest_bytes(&plain);
+    anyhow::ensure!(
+        expected.is_none_or(|sha| sha == hash),
+        "File changed; kept both locations untouched"
+    );
+    let out_bytes = if restoring { plain } else { seal(&plain)? };
+    let mut random = [0; 16];
+    getrandom::fill(&mut random).map_err(|_| anyhow::anyhow!("Cannot allocate a staging name"))?;
+    let partial = dir.join(format!(".carbon-{}.part", hex::encode(random)));
+    let mut file = OpenOptions::new().write(true).create_new(true).open(&partial)?;
+    let staged = Staging(partial);
+    anyhow::ensure!(start.elapsed() < BUDGET, "File operation timed out; retry later");
+    file.write_all(&out_bytes)?;
+    file.sync_all()?;
     drop(file);
-    std::fs::remove_file(stored).with_context(|| format!("cannot clear {}", stored.display()))
+    anyhow::ensure!(read_plain_hash(&staged.0, !restoring, start)? == hash, "Incomplete copy");
+    match std::fs::hard_link(&staged.0, target) {
+        Ok(()) => (),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            // Complete the cleanup only for an identical, verified copy.
+            anyhow::ensure!(
+                read_plain_hash(target, !restoring, start)? == hash,
+                "Destination already exists with different contents"
+            );
+        }
+        Err(e) => return Err(e).context("Cannot publish file"),
+    }
+    drop(staged);
+    for attempt in 0..=8 {
+        if !source.try_exists()? {
+            break;
+        }
+        anyhow::ensure!(
+            read_plain_hash(source, restoring, start)? == hash,
+            "Source changed; both copies kept"
+        );
+        match std::fs::remove_file(source) {
+            Ok(()) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) if attempt == 8 || restoring => {
+                return Err(e).context("Copy committed but source cleanup is pending. Retry to finish");
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(200)),
+        }
+    }
+    Ok(())
+}
+
+pub fn put_away(original: &Path, dir: &Path, name: &str, expected: Option<&str>) -> anyhow::Result<PathBuf> {
+    let stored = dir.join(format!("{name}.quarantined"));
+    transfer(original, &stored, false, expected)?;
+    Ok(stored)
+}
+
+pub fn restore(stored: &Path, original: &Path, expected: Option<&str>) -> anyhow::Result<()> {
+    transfer(stored, original, true, expected)
 }
 
 #[cfg(test)]
@@ -117,16 +196,16 @@ mod tests {
         let original = dir.join("app.exe");
         std::fs::write(&original, b"MZ program bytes").unwrap();
 
-        let stored = put_away(&original, &dir.join("q"), "7").unwrap();
+        let stored = put_away(&original, &dir.join("q"), "7", None).unwrap();
         assert!(!original.exists());
         assert_ne!(std::fs::read(&stored).unwrap(), b"MZ program bytes");
 
         std::fs::write(&original, b"something new").unwrap();
-        assert!(restore(&stored, &original).is_err(), "must not overwrite");
+        assert!(restore(&stored, &original, None).is_err(), "must not overwrite");
         assert_eq!(std::fs::read(&original).unwrap(), b"something new");
 
         std::fs::remove_file(&original).unwrap();
-        restore(&stored, &original).unwrap();
+        restore(&stored, &original, None).unwrap();
         assert_eq!(std::fs::read(&original).unwrap(), b"MZ program bytes");
         assert!(!stored.exists());
         std::fs::remove_dir_all(&dir).unwrap();
@@ -139,7 +218,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let original = dir.join("app.exe");
         std::fs::write(&original, b"MZ program bytes").unwrap();
-        let stored = put_away(&original, &dir.join("q"), "7").unwrap();
+        let stored = put_away(&original, &dir.join("q"), "7", None).unwrap();
         let good = std::fs::read(&stored).unwrap();
 
         // The magic, the hash, the encrypted body, and a cut off file.
@@ -147,10 +226,10 @@ mod tests {
             let mut bad = good.clone();
             bad[at] ^= 1;
             std::fs::write(&stored, bad).unwrap();
-            assert!(restore(&stored, &original).is_err(), "byte {at}");
+            assert!(restore(&stored, &original, None).is_err(), "byte {at}");
         }
         std::fs::write(&stored, &good[..MAGIC.len() + 3]).unwrap();
-        assert!(restore(&stored, &original).is_err());
+        assert!(restore(&stored, &original, None).is_err());
         assert!(!original.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -159,5 +238,24 @@ mod tests {
     fn files_stored_by_earlier_versions_still_come_back() {
         let old: Vec<u8> = b"MZ old".iter().map(|b| b ^ 0xA5).collect();
         assert_eq!(open(&old).unwrap(), b"MZ old");
+    }
+
+    #[test]
+    fn retries_completed_steps_and_does_not_publish_changed_input() {
+        let dir = std::env::temp_dir().join(format!("carbon-transfer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let original = dir.join("sample.txt");
+        std::fs::write(&original, vec![b'a'; CHUNK * 2 + 5]).unwrap();
+        let sha = digest(&original).unwrap();
+        assert!(put_away(&original, &dir, "3", Some("wrong")).is_err());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let stored = put_away(&original, &dir, "3", Some(&sha)).unwrap();
+        assert_eq!(put_away(&original, &dir, "3", Some(&sha)).unwrap(), stored);
+        std::fs::write(&original, vec![b'a'; CHUNK * 2 + 5]).unwrap();
+        restore(&stored, &original, Some(&sha)).unwrap();
+        restore(&stored, &original, Some(&sha)).unwrap();
+        assert_eq!(digest(&original).unwrap(), sha);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

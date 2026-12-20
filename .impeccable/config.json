@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "pulsing-dot",
+        "value": "*",
+        "files": [
+          "crates/ui-tauri/web/index.html"
+        ],
+        "createdAt": "2026-12-10T16:53:26.184Z",
+        "reason": "Claude triage: the ripple is shown only while the guard module reports Running (real live watching), the other pulse marks the waiting-for-service loading state"
+      }
+    ]
+  }
+}

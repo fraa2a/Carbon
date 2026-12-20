@@ -1,6 +1,6 @@
 //! The contract between the Carbon service and any user interface.
 //!
-//! Every front end (the Slint app today, a webview or a CLI tomorrow) talks to
+//! Every front end (the Tauri app today, a CLI or another toolkit tomorrow) talks to
 //! the service only through these types, sent as one JSON object per line over
 //! the named pipe [`PIPE_NAME`]. Nothing here depends on a UI toolkit or on
 //! tokio, so a front end written in another language only needs to speak the
@@ -35,6 +35,9 @@ pub const PIPE_NAME: &str = r"\\.\pipe\carbon";
 
 /// Bumped whenever a change would break an older front end.
 pub const PROTOCOL_VERSION: u32 = 2;
+
+/// Only interactive, local sessions. Returns redacted health and no private data.
+pub const STATUS_PIPE: &str = r"\\.\pipe\carbon-status";
 
 /// A request from a front end, tagged with an id the reply will carry back.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

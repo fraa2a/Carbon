@@ -37,6 +37,7 @@ pub struct Apps {
 #[derive(Default)]
 struct Shared {
     inner: Mutex<Option<Inner>>,
+    rule_writer: Mutex<()>,
 }
 
 struct Inner {
@@ -88,7 +89,12 @@ impl Rules {
     fn save(&self) -> anyhow::Result<()> {
         let path = rules_path();
         std::fs::create_dir_all(path.parent().context("no data folder")?)?;
-        std::fs::write(&path, serde_json::to_vec_pretty(self)?).context("cannot save apps.json")
+        let staging = path.with_extension("part");
+        let file = std::fs::File::create(&staging)?;
+        serde_json::to_writer(&file, self)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(staging, path).context("cannot save apps.json")
     }
 }
 
@@ -213,7 +219,11 @@ impl Shared {
     }
 
     fn set_blocked(&self, path: &str, blocked: bool) -> Outcome {
+        let _writer = self.rule_writer.lock().expect("rule writer");
         let key = path.to_lowercase();
+        if self.with(|_| ()).is_none() {
+            return Outcome::Error(ProtoError::Internal("App rules are not running".into()));
+        }
         if path.is_empty() || !Path::new(path).is_absolute() {
             return Outcome::Error(ProtoError::Invalid(format!("`{path}` is not a program path")));
         }
@@ -223,6 +233,7 @@ impl Shared {
         let existing = self.with(|inner| inner.rules.blocked.get(&key).map(|r| r.filter_ids.clone())).flatten();
 
         // Firewall calls run without the lock: they can take a moment.
+        let creating = blocked && existing.is_none();
         let result = match (blocked, existing) {
             (true, Some(_)) | (false, None) => Ok(None),
             (true, None) => firewall::block(Path::new(path), FILTER_LABEL).map(Some),
@@ -230,6 +241,8 @@ impl Shared {
         };
 
         let outcome = self.with(|inner| {
+            let mut error = result.as_ref().err().map(|e| format!("Could not change rule: {e:#}"));
+            inner.notes.remove(&key);
             match result {
                 Ok(Some(filter_ids)) => {
                     inner.rules.blocked.insert(key.clone(), Rule { path: path.to_owned(), filter_ids });
@@ -245,13 +258,25 @@ impl Shared {
                     inner.notes.insert(key.clone(), format!("Carbon could not change its internet: {e:#}."));
                 }
             }
-            if let Err(e) = inner.rules.save() {
-                tracing::error!("{e:#}");
+            if error.is_none() && let Err(e) = inner.rules.save() {
+                // Undo an unrecorded new filter, but never invent unlocked
+                // access when the rollback itself could not be verified.
+                if creating && let Some(rule) = inner.rules.blocked.get(&key)
+                    && firewall::unblock(&rule.filter_ids).is_ok() {
+                    inner.rules.blocked.remove(&key);
+                }
+                let message = format!("Could not save this app rule. Verify it and retry: {e:#}");
+                inner.notes.insert(key.clone(), message.clone());
+                error = Some(message);
             }
             let apps = list(inner);
             inner.sent = apps.clone();
             let _ = inner.context.events.send(Event::AppsChanged { apps: apps.clone() });
-            (Outcome::Ok(Response::Apps { apps }), inner.context.status.clone())
+            let reply = match error {
+                Some(e) => Outcome::Error(ProtoError::Internal(e)),
+                None => Outcome::Ok(Response::Apps { apps }),
+            };
+            (reply, inner.context.status.clone())
         });
         match outcome {
             Some((outcome, status)) => {
@@ -353,7 +378,14 @@ fn list(inner: &mut Inner) -> Vec<AppInfo> {
             .then(b.last_seen.cmp(&a.last_seen))
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
-    apps.truncate(APPS_SENT);
+    // Rules must always remain available, even on a busy machine.
+    let mut remaining = APPS_SENT;
+    apps.retain(|app| {
+        if app.blocked { return true; }
+        if remaining == 0 { return false; }
+        remaining -= 1;
+        true
+    });
     apps
 }
 

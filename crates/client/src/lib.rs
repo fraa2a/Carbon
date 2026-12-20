@@ -2,7 +2,7 @@
 //!
 //! The crate knows nothing about any UI toolkit. A front end calls [`start`]
 //! with a callback, draws whatever [`AppState`] it receives, and sends actions
-//! through the returned [`ClientHandle`]. Swapping Slint for a webview means
+//! through the returned [`ClientHandle`]. Swapping the webview for another toolkit means
 //! writing a new callback, not touching this crate or the service.
 
 mod connection;
@@ -21,6 +21,7 @@ use tokio::sync::{mpsc, oneshot};
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppState {
     pub connection: Connection,
+    pub read_only: bool,
     /// The last status the service sent. `None` until the first one arrives
     /// and again after the connection is lost, so a UI never shows stale data
     /// as if it were live.

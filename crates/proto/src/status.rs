@@ -6,6 +6,8 @@ pub struct ServiceStatus {
     pub service_version: String,
     /// Seconds since the Unix epoch.
     pub started_at: u64,
+    #[serde(default)]
+    pub review_needed: bool,
     pub protection: Protection,
     pub modules: Vec<ModuleHealth>,
     /// The antivirus on this PC; `None` until the service has looked.
