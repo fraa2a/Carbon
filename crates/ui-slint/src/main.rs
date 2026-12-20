@@ -10,14 +10,14 @@
 mod shell;
 mod view;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use carbon_client::{AppState, CatchAction, ClientHandle, Request};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use carbon_client::{AgentMode, AppState, CatchAction, ClientHandle, Request, Response};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak};
 
 slint::include_modules!();
 
@@ -34,6 +34,8 @@ static TRAY_READY: AtomicBool = AtomicBool::new(false);
 thread_local! {
     /// What the user typed in the apps page's search box, lowercased.
     static SEARCH: RefCell<String> = const { RefCell::new(String::new()) };
+    /// The apps page's filter: 0 all, 1 online, 2 cut off.
+    static FILTER: Cell<i32> = const { Cell::new(0) };
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -59,7 +61,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let client = carbon_client::start("carbon-ui-slint", move |state| {
         *store.lock().expect("state lock") = Some(state.clone());
         let screen = view::Screen::from_state(state, unix_now());
-        let catch = screen.catch_alert.as_ref().map_or(-1, |alert| alert.id as i64);
+        let catch = screen.catch_alert.as_ref().map_or(-1, |alert| alert.line.id as i64);
         let _ = weak.upgrade_in_event_loop(move |window| {
             show(&window, screen);
             // A new program waiting for a decision brings the window up,
@@ -81,34 +83,87 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         show(&window, view::Screen::from_state(&state, unix_now()));
     });
 
-    let actions = client.clone();
-    window.on_set_bait_enabled(move |id, enabled| {
-        send(&actions, Request::SetBaitEnabled { id: id.into(), enabled });
+    // Every button press is a request; the new state arrives as an event, so
+    // only a failure needs saying.
+    let sender = || {
+        let client = client.clone();
+        let weak = window.as_weak();
+        move |request| send(&client, weak.clone(), request)
+    };
+    let send_it = sender();
+    window.on_set_bait_enabled(move |id, enabled| send_it(Request::SetBaitEnabled { id: id.into(), enabled }));
+    let send_it = sender();
+    window.on_replant_bait(move |id| send_it(Request::ReplantBait { id: id.into() }));
+    let send_it = sender();
+    window.on_check_now(move || send_it(Request::CheckBaits));
+    let send_it = sender();
+    window.on_resolve_catch(move |id, action| {
+        // The numbers `CatchActions` in app.slint sends. Anything else must
+        // not turn into trust.
+        let action = match action {
+            0 => CatchAction::Remove,
+            1 => CatchAction::Kill,
+            2 => CatchAction::UnfreezeOnce,
+            3 => CatchAction::Allow,
+            _ => return,
+        };
+        send_it(Request::ResolveCatch { id: id as u64, action });
     });
-    let actions = client.clone();
-    window.on_replant_bait(move |id| send(&actions, Request::ReplantBait { id: id.into() }));
-    let actions = client.clone();
-    window.on_check_now(move || send(&actions, Request::CheckBaits));
-    let actions = client.clone();
-    window.on_resolve_catch(move |id, remove| {
-        let action = if remove { CatchAction::Remove } else { CatchAction::Allow };
-        send(&actions, Request::ResolveCatch { id: id as u64, action });
+    let send_it = sender();
+    window.on_set_shield(move |enabled| send_it(Request::SetShieldEnabled { enabled }));
+    let send_it = sender();
+    window.on_set_shield_list(move |id, enabled| send_it(Request::SetShieldList { id: id.into(), enabled }));
+    let send_it = sender();
+    window.on_allow_site(move |domain, allowed| send_it(Request::SetSiteAllowed { domain: domain.into(), allowed }));
+    let send_it = sender();
+    window.on_set_resolver(move |id| send_it(Request::SetShieldResolver { id: id.into() }));
+    let send_it = sender();
+    window.on_set_app_blocked(move |path, blocked| send_it(Request::SetAppBlocked { path: path.into(), blocked }));
+    let send_it = sender();
+    window.on_set_agents_enabled(move |enabled| send_it(Request::SetAgentsEnabled { enabled }));
+    let send_it = sender();
+    window.on_set_agent_enabled(move |id, enabled| send_it(Request::SetAgentEnabled { id: id.into(), enabled }));
+    let send_it = sender();
+    window.on_set_agent_mode(move |strict| {
+        let mode = if strict { AgentMode::Strict } else { AgentMode::Permissive };
+        send_it(Request::SetAgentMode { mode });
     });
-    let actions = client.clone();
-    window.on_set_shield(move |enabled| send(&actions, Request::SetShieldEnabled { enabled }));
-    let actions = client.clone();
-    window.on_set_shield_list(move |id, enabled| {
-        send(&actions, Request::SetShieldList { id: id.into(), enabled });
+    let send_it = sender();
+    window.on_revoke_trust(move |path, sha256| {
+        let sha256 = (!sha256.is_empty()).then(|| sha256.into());
+        send_it(Request::RevokeTrust { path: path.into(), sha256 });
     });
+
     let actions = client.clone();
-    window.on_allow_site(move |domain, allowed| {
-        send(&actions, Request::SetSiteAllowed { domain: domain.into(), allowed });
+    let weak = window.as_weak();
+    window.on_run_safe_test(move || {
+        let Some(window) = weak.upgrade() else { return };
+        window.set_testing(true);
+        window.set_notice(SharedString::new());
+        let weak = weak.clone();
+        actions.request_with(Request::RunSafeTest, move |result| {
+            let (tone, text) = match result {
+                Ok(Response::SafeTest { triggered: true, detail }) => (view::Tone::Good, format!("Safe test passed. {detail}")),
+                Ok(Response::SafeTest { triggered: false, detail }) => {
+                    (view::Tone::Bad, format!("Safe test was not detected. {detail}"))
+                }
+                Ok(_) => (view::Tone::Bad, "Safe test got an unexpected answer.".to_owned()),
+                Err(e) => (view::Tone::Bad, format!("Safe test could not run: {e}")),
+            };
+            let _ = weak.upgrade_in_event_loop(move |window| {
+                window.set_testing(false);
+                tell(&window, tone, text);
+            });
+        });
     });
-    let actions = client.clone();
-    window.on_set_resolver(move |id| send(&actions, Request::SetShieldResolver { id: id.into() }));
-    let actions = client.clone();
-    window.on_set_app_blocked(move |path, blocked| {
-        send(&actions, Request::SetAppBlocked { path: path.into(), blocked });
+
+    let weak = window.as_weak();
+    let filter_state = latest.clone();
+    window.on_filter_apps(move |filter| {
+        FILTER.set(filter);
+        if let (Some(window), Some(state)) = (weak.upgrade(), filter_state.lock().expect("state lock").clone()) {
+            show(&window, view::Screen::from_state(&state, unix_now()));
+        }
     });
 
     let weak = window.as_weak();
@@ -227,12 +282,20 @@ fn bring_up(window: &AppWindow) {
 
 /// Fire and forget: the new state arrives as an event, so only failures
 /// matter here.
-fn send(client: &ClientHandle, request: Request) {
-    client.request_with(request, |result| {
+fn send(client: &ClientHandle, window: Weak<AppWindow>, request: Request) {
+    client.request_with(request, move |result| {
         if let Err(e) = result {
             eprintln!("request failed: {e}");
+            let text = format!("That did not work: {e}");
+            let _ = window.upgrade_in_event_loop(move |window| tell(&window, view::Tone::Bad, text));
         }
     });
+}
+
+/// Puts a message in the floating notice.
+fn tell(window: &AppWindow, tone: view::Tone, text: String) {
+    window.set_notice_tone(tone as i32);
+    window.set_notice(text.into());
 }
 
 fn unix_now() -> u64 {
@@ -241,6 +304,48 @@ fn unix_now() -> u64 {
 
 fn model<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
     ModelRc::from(Rc::new(VecModel::from(rows)))
+}
+
+/// Updates rows in place while they stand for the same things in the same
+/// order, so keyboard focus and scrolling survive the refresh. Otherwise the
+/// list is rebuilt, so focus never lands on a button for something else.
+fn sync<T, K>(current: ModelRc<T>, rows: Vec<T>, key: impl Fn(&T) -> K, replace: impl FnOnce(ModelRc<T>))
+where
+    T: Clone + PartialEq + 'static,
+    K: PartialEq,
+{
+    if let Some(shown) = current.as_any().downcast_ref::<VecModel<T>>()
+        && shown.row_count() == rows.len()
+        && shown.iter().zip(&rows).all(|(old, new)| key(&old) == key(new))
+    {
+        for (index, row) in rows.into_iter().enumerate() {
+            if shown.row_data(index).as_ref() != Some(&row) {
+                shown.set_row_data(index, row);
+            }
+        }
+        return;
+    }
+    replace(model(rows));
+}
+
+fn catch_row(c: view::CatchLine) -> CatchRow {
+    CatchRow {
+        id: c.id as i32,
+        process: c.process.into(),
+        what: c.what.into(),
+        path: c.path.into(),
+        state: c.state.into(),
+        tone: c.tone as i32,
+        waiting: c.waiting,
+        removed: c.removed,
+        note: c.note.into(),
+        parent: c.parent.into(),
+        cmdline: c.cmdline.into(),
+        hash: c.hash.into(),
+        signed: c.signed.map_or(-1, i32::from),
+        downloaded: c.downloaded,
+        shared: c.shared,
+    }
 }
 
 fn show(window: &AppWindow, screen: view::Screen) {
@@ -259,6 +364,27 @@ fn show(window: &AppWindow, screen: view::Screen) {
             .map(|m| ModuleRow { name: m.name.into(), state: m.state.into(), tone: m.tone as i32 })
             .collect(),
     ));
+
+    sync(
+        window.get_pillars(),
+        screen
+            .pillars
+            .into_iter()
+            .map(|p| PillarRow {
+                name: p.name.into(),
+                status: p.status.into(),
+                metric: p.metric.into(),
+                tone: p.tone as i32,
+                page: p.page,
+            })
+            .collect(),
+        |p| p.name.clone(),
+        |rows| window.set_pillars(rows),
+    );
+    window.set_av_warning(screen.av_warning.into());
+    window.set_av_line(screen.av_line.into());
+    show_agents(window, screen.agents);
+    show_trusted(window, screen.trusted);
 
     match screen.round {
         Some(round) => {
@@ -293,36 +419,25 @@ fn show(window: &AppWindow, screen: view::Screen) {
         Some(alert) => {
             window.set_catch_title(alert.title.into());
             window.set_catch_detail(alert.detail.into());
-            window.set_catch_id(alert.id as i32);
+            window.set_caught(catch_row(alert.line));
         }
-        None => window.set_catch_id(-1),
+        None => window.set_caught(CatchRow { id: -1, ..Default::default() }),
     }
     window.set_waiting(screen.waiting as i32);
     window.set_has_history(screen.history.is_some());
-    window.set_history(model(
-        screen
-            .history
-            .unwrap_or_default()
-            .into_iter()
-            .map(|c| CatchRow {
-                id: c.id as i32,
-                process: c.process.into(),
-                what: c.what.into(),
-                path: c.path.into(),
-                state: c.state.into(),
-                tone: c.tone as i32,
-                waiting: c.waiting,
-                removed: c.removed,
-                note: c.note.into(),
-            })
-            .collect(),
-    ));
+    sync(
+        window.get_history(),
+        screen.history.unwrap_or_default().into_iter().map(catch_row).collect(),
+        |c| c.id,
+        |rows| window.set_history(rows),
+    );
 
     show_shield(window, screen.shield);
     show_apps(window, screen.apps);
 
     window.set_has_baits(screen.baits.is_some());
-    window.set_baits(model(
+    sync(
+        window.get_baits(),
         screen
             .baits
             .unwrap_or_default()
@@ -338,10 +453,54 @@ fn show(window: &AppWindow, screen: view::Screen) {
                 tone: b.tone as i32,
                 enabled: b.enabled,
                 changed: b.changed,
+                planted: b.planted,
                 warning: b.warning.into(),
             })
             .collect(),
+        |b| b.id.clone(),
+        |rows| window.set_baits(rows),
+    );
+}
+
+fn show_agents(window: &AppWindow, agents: Option<view::AgentsView>) {
+    window.set_has_agents(agents.is_some());
+    let agents = agents.unwrap_or(view::AgentsView { on: false, strict: true, agents: vec![], bypasses: vec![] });
+    window.set_agents_on(agents.on);
+    window.set_agents_strict(agents.strict);
+    sync(
+        window.get_agents(),
+        agents
+            .agents
+            .into_iter()
+            .map(|a| AgentRow {
+                id: a.id.into(),
+                name: a.name.into(),
+                status: a.status.into(),
+                path: a.path.into(),
+                tone: a.tone as i32,
+                enabled: a.enabled,
+            })
+            .collect(),
+        |a| a.id.clone(),
+        |rows| window.set_agents(rows),
+    );
+    window.set_bypasses(model(
+        agents.bypasses.into_iter().map(|b| BypassRow { title: b.title.into(), detail: b.detail.into() }).collect(),
     ));
+}
+
+fn show_trusted(window: &AppWindow, trusted: Option<Vec<view::TrustedLine>>) {
+    window.set_has_trusted(trusted.is_some());
+    sync(
+        window.get_trusted(),
+        trusted
+            .unwrap_or_default()
+            .into_iter()
+            .map(|t| TrustedRow { path: t.path.into(), sha256: t.sha256.into(), detail: t.detail.into() })
+            .collect(),
+        |t| (t.path.clone(), t.sha256.clone()),
+        |rows| window.set_trusted(rows),
+    );
 }
 
 fn show_shield(window: &AppWindow, shield: Option<view::ShieldView>) {
@@ -391,19 +550,29 @@ fn show_apps(window: &AppWindow, apps: Option<Vec<view::AppLine>>) {
     window.set_apps_online(apps.iter().filter(|a| a.online).count() as i32);
     window.set_apps_blocked(apps.iter().filter(|a| a.blocked).count() as i32);
     let search = SEARCH.with(|search| search.borrow().clone());
-    window.set_apps(model(
+    let filter = FILTER.get();
+    sync(
+        window.get_apps(),
         apps.into_iter()
+            .filter(|a| match filter {
+                1 => a.online,
+                2 => a.blocked,
+                _ => true,
+            })
             .filter(|a| search.is_empty() || a.name.to_lowercase().contains(&search) || a.path.to_lowercase().contains(&search))
             .map(|a| AppRow {
                 path: a.path.into(),
                 name: a.name.into(),
                 detail: a.detail.into(),
                 hosts: a.hosts.into(),
+                ports: a.ports.into(),
                 online: a.online,
                 blocked: a.blocked,
                 can_block: a.can_block,
                 note: a.note.into(),
             })
             .collect(),
-    ));
+        |a| a.path.clone(),
+        |rows| window.set_apps(rows),
+    );
 }

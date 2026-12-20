@@ -46,6 +46,13 @@ impl BaitIndex {
         self.files.read().expect("bait index lock").get(kernel_path).cloned()
     }
 
+    /// Every indexed file, in path order.
+    pub fn hits(&self) -> Vec<Arc<BaitHit>> {
+        let mut hits: Vec<_> = self.files.read().expect("bait index lock").values().cloned().collect();
+        hits.sort_by(|a, b| a.path.cmp(&b.path));
+        hits
+    }
+
     pub fn len(&self) -> usize {
         self.files.read().expect("bait index lock").len()
     }

@@ -35,16 +35,41 @@ const WINDOWS_HOSTS: &[&str] = &[
     "write.exe",
 ];
 
+/// Runtimes and tools many programs share. The thief is the script they run,
+/// so a genuine one (see [`Rules::is_genuine_runtime`]) is never put in
+/// quarantine or blocked from the internet.
+const SHARED_RUNTIMES: &[&str] = &[
+    "python.exe",
+    "python3.exe",
+    "pythonw.exe",
+    "node.exe",
+    "java.exe",
+    "javaw.exe",
+    "ruby.exe",
+    "git.exe",
+    "rg.exe",
+    "deno.exe",
+    "bun.exe",
+    "php.exe",
+    "perl.exe",
+    "go.exe",
+    "cargo.exe",
+    "rustc.exe",
+];
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Verdict {
     /// Not a thief. The reason is only logged.
     Ignore(&'static str),
-    /// Stop it. `windows_host` means it is one of Windows' own programs.
-    Act { windows_host: bool },
+    /// Stop it. `windows_host` means it is one of Windows' own programs,
+    /// `shared_runtime` that other programs run on it.
+    Act { windows_host: bool, shared_runtime: bool },
 }
 
 pub struct Rules {
     windows_dir: PathBuf,
+    /// Only administrators write there.
+    install_dirs: Vec<PathBuf>,
     defender_dirs: Vec<PathBuf>,
     own_pid: u32,
 }
@@ -56,6 +81,11 @@ impl Rules {
         let program_files = env("ProgramFiles", r"C:\Program Files");
         Rules {
             windows_dir: env("SystemRoot", r"C:\Windows"),
+            install_dirs: vec![
+                program_files.clone(),
+                env("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+                env("ProgramW6432", r"C:\Program Files"),
+            ],
             defender_dirs: vec![
                 program_data.join(r"Microsoft\Windows Defender"),
                 program_files.join("Windows Defender"),
@@ -63,6 +93,12 @@ impl Rules {
             ],
             own_pid: std::process::id(),
         }
+    }
+
+    /// A runtime's name proves nothing: a stealer can be called `node.exe`.
+    /// It counts as one only when signed or installed for all users.
+    pub fn is_genuine_runtime(&self, path: &Path, signed: Option<bool>) -> bool {
+        signed == Some(true) || self.install_dirs.iter().any(|dir| starts_with(path, dir))
     }
 
     /// `trusted` is true when the user let this exact program run before.
@@ -82,15 +118,15 @@ impl Rules {
         if trusted {
             return Verdict::Ignore("the user trusts it");
         }
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_ascii_lowercase();
         if starts_with(path, &self.windows_dir) {
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_ascii_lowercase();
             return if WINDOWS_HOSTS.contains(&name.as_str()) {
-                Verdict::Act { windows_host: true }
+                Verdict::Act { windows_host: true, shared_runtime: false }
             } else {
                 Verdict::Ignore("part of Windows")
             };
         }
-        Verdict::Act { windows_host: false }
+        Verdict::Act { windows_host: false, shared_runtime: SHARED_RUNTIMES.contains(&name.as_str()) }
     }
 }
 
@@ -110,6 +146,7 @@ mod tests {
     fn rules() -> Rules {
         Rules {
             windows_dir: PathBuf::from(r"C:\Windows"),
+            install_dirs: vec![PathBuf::from(r"C:\Program Files")],
             defender_dirs: vec![PathBuf::from(r"C:\ProgramData\Microsoft\Windows Defender")],
             own_pid: 1000,
         }
@@ -127,11 +164,34 @@ mod tests {
         );
         assert_eq!(
             judge(r"C:\Windows\System32\WindowsPowerShell\v1.0\PowerShell.exe"),
-            Verdict::Act { windows_host: true }
+            Verdict::Act { windows_host: true, shared_runtime: false }
         );
-        assert_eq!(judge(r"C:\Users\x\AppData\Local\Temp\stealer.exe"), Verdict::Act { windows_host: false });
+        let other = Verdict::Act { windows_host: false, shared_runtime: false };
+        assert_eq!(judge(r"C:\Users\x\AppData\Local\Temp\stealer.exe"), other);
         // A folder that only looks like the Windows folder is not it.
-        assert_eq!(judge(r"C:\WindowsApps\x.exe"), Verdict::Act { windows_host: false });
+        assert_eq!(judge(r"C:\WindowsApps\x.exe"), other);
+    }
+
+    #[test]
+    fn shared_runtimes_are_told_apart_wherever_they_are() {
+        let r = rules();
+        let shared = |path: &str| {
+            matches!(r.judge(2000, Some(Path::new(path)), false), Verdict::Act { shared_runtime: true, .. })
+        };
+        assert!(shared(r"C:\Program Files\nodejs\NODE.EXE"));
+        assert!(shared(r"C:\Users\x\AppData\Local\Temp\python.exe"));
+        assert!(!shared(r"C:\x\node.exe.stealer.exe"));
+        assert!(!shared(r"C:\Windows\System32\cmd.exe"));
+    }
+
+    #[test]
+    fn an_unsigned_runtime_outside_install_folders_is_not_exempt() {
+        let r = rules();
+        let spoof = Path::new(r"C:\Users\x\AppData\Local\Temp\node.exe");
+        assert!(!r.is_genuine_runtime(spoof, Some(false)));
+        assert!(!r.is_genuine_runtime(spoof, None));
+        assert!(r.is_genuine_runtime(spoof, Some(true)));
+        assert!(r.is_genuine_runtime(Path::new(r"C:\Program Files\nodejs\node.exe"), Some(false)));
     }
 
     #[test]

@@ -1,13 +1,14 @@
 //! Apps: which programs use the network, and the ones the user cut off.
 //!
-//! Every few seconds it reads Windows' connection table, names each remote
+//! Every few seconds it reads Windows' connection and UDP port tables, names each remote
 //! address from the sites NetShield looked up, and tells the front ends when
 //! the picture changed. A block is a persistent firewall filter on the
 //! program's file, like the guard's, so it holds across reboots.
 
 mod table;
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -54,6 +55,8 @@ struct Seen {
     path: String,
     connections: u32,
     listening: bool,
+    /// A set, so a port open on both IPv4 and IPv6 counts once.
+    udp_ports: BTreeSet<u16>,
     hosts: VecDeque<String>,
     last_seen: u64,
 }
@@ -262,30 +265,46 @@ impl Shared {
 
 impl Inner {
     fn take_in(&mut self, sockets: Vec<(Option<PathBuf>, Kind)>) {
-        let now = unix_now();
-        for seen in self.seen.values_mut() {
-            seen.connections = 0;
-            seen.listening = false;
-        }
-        for (path, kind) in sockets {
-            let path = path.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-            let seen = self.seen.entry(path.to_lowercase()).or_insert_with(|| Seen {
-                path,
-                connections: 0,
-                listening: false,
-                hosts: VecDeque::new(),
-                last_seen: now,
-            });
-            match kind {
-                Kind::Listening => seen.listening = true,
-                Kind::Connected { remote } => {
-                    seen.connections += 1;
-                    seen.last_seen = now;
-                    let host = self.context.dns_names.name_of(&remote).unwrap_or_else(|| remote.to_string());
-                    seen.hosts.retain(|h| h != &host);
-                    seen.hosts.push_front(host);
-                    seen.hosts.truncate(HOSTS_KEPT);
-                }
+        let names = &self.context.dns_names;
+        let name_of = |remote: IpAddr| names.name_of(&remote).unwrap_or_else(|| remote.to_string());
+        aggregate(&mut self.seen, sockets, unix_now(), name_of);
+    }
+}
+
+/// Replaces the live counts in `seen` with what `sockets` shows now.
+fn aggregate(
+    seen: &mut HashMap<String, Seen>,
+    sockets: Vec<(Option<PathBuf>, Kind)>,
+    now: u64,
+    name_of: impl Fn(IpAddr) -> String,
+) {
+    for entry in seen.values_mut() {
+        entry.connections = 0;
+        entry.listening = false;
+        entry.udp_ports.clear();
+    }
+    for (path, kind) in sockets {
+        let path = path.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        let entry = seen.entry(path.to_lowercase()).or_insert_with(|| Seen {
+            path,
+            connections: 0,
+            listening: false,
+            udp_ports: BTreeSet::new(),
+            hosts: VecDeque::new(),
+            last_seen: now,
+        });
+        match kind {
+            Kind::Listening => entry.listening = true,
+            Kind::Udp { port } => {
+                entry.udp_ports.insert(port);
+            }
+            Kind::Connected { remote } => {
+                entry.connections += 1;
+                entry.last_seen = now;
+                let host = name_of(remote);
+                entry.hosts.retain(|h| h != &host);
+                entry.hosts.push_front(host);
+                entry.hosts.truncate(HOSTS_KEPT);
             }
         }
     }
@@ -297,6 +316,7 @@ fn list(inner: &mut Inner) -> Vec<AppInfo> {
         .seen
         .iter()
         .map(|(key, seen)| AppInfo {
+            udp_ports: seen.udp_ports.len() as u32,
             path: seen.path.clone(),
             name: display_name(&seen.path),
             connections: seen.connections,
@@ -313,6 +333,7 @@ fn list(inner: &mut Inner) -> Vec<AppInfo> {
     for (key, rule) in &inner.rules.blocked {
         if !inner.seen.contains_key(key) {
             apps.push(AppInfo {
+                udp_ports: 0,
                 path: rule.path.clone(),
                 name: display_name(&rule.path),
                 connections: 0,
@@ -362,4 +383,26 @@ pub fn remove_all_rules() -> anyhow::Result<usize> {
     rules.blocked.clear();
     rules.save()?;
     Ok(lifted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_udp_ports_per_program() {
+        let game = Some(PathBuf::from(r"C:\Games\game.exe"));
+        let udp = |port| (game.clone(), Kind::Udp { port });
+        let remote = IpAddr::from([1, 1, 1, 1]);
+        let mut seen = HashMap::new();
+        let name = |ip: IpAddr| ip.to_string();
+
+        aggregate(&mut seen, vec![udp(5000), udp(5000), udp(5001), (None, Kind::Connected { remote })], 10, name);
+        let entry = &seen[r"c:\games\game.exe"];
+        assert_eq!((entry.udp_ports.len(), entry.connections, entry.listening), (2, 0, false));
+        assert_eq!((seen[""].udp_ports.len(), seen[""].connections), (0, 1));
+
+        aggregate(&mut seen, Vec::new(), 20, name);
+        assert!(seen[r"c:\games\game.exe"].udp_ports.is_empty());
+    }
 }

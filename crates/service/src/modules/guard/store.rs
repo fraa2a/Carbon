@@ -3,8 +3,10 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use carbon_proto::CatchInfo;
+use carbon_proto::{CatchInfo, TrustedInfo};
 use serde::{Deserialize, Serialize};
+
+use crate::system::process::ProcessRef;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct CatchStore {
@@ -24,6 +26,9 @@ pub struct Record {
     pub started: u64,
     /// One of Windows' own programs: never quarantined or blocked.
     pub windows_host: bool,
+    /// A runtime other programs share: never quarantined or blocked either.
+    #[serde(default)]
+    pub shared_runtime: bool,
     #[serde(default)]
     pub filter_ids: Vec<u64>,
     /// Where the program's file was stored when it was removed.
@@ -32,6 +37,9 @@ pub struct Record {
     /// SHA-256 of the program file, when it could be read.
     #[serde(default)]
     pub sha256: Option<String>,
+    /// The program that started it, frozen with it until the user decides.
+    #[serde(default)]
+    pub launcher: Option<ProcessRef>,
 }
 
 /// A program the user let run. Trust ends if the file changes.
@@ -39,6 +47,9 @@ pub struct Record {
 pub struct Trusted {
     pub path: PathBuf,
     pub sha256: Option<String>,
+    /// Seconds since the Unix epoch.
+    #[serde(default)]
+    pub added_at: u64,
 }
 
 impl CatchStore {
@@ -60,10 +71,29 @@ impl CatchStore {
         std::fs::rename(&temp, path).with_context(|| format!("cannot write {}", path.display()))
     }
 
+    /// Trust always takes a matching hash: a file that cannot be read, or an
+    /// entry saved without one, is never trusted.
     pub fn is_trusted(&self, path: &Path, sha256: Option<&str>) -> bool {
-        self.trusted.iter().any(|t| {
-            t.path.as_os_str().eq_ignore_ascii_case(path.as_os_str()) && t.sha256.as_deref() == sha256
-        })
+        let Some(sha256) = sha256 else { return false };
+        self.trusted.iter().any(|t| same_path(&t.path, path) && t.sha256.as_deref() == Some(sha256))
+    }
+
+    /// Drops the trust in `path`: the version with this hash, or every one
+    /// without a hash. False when there was none.
+    pub fn revoke_trust(&mut self, path: &Path, sha256: Option<&str>) -> bool {
+        let before = self.trusted.len();
+        self.trusted
+            .retain(|t| !(same_path(&t.path, path) && (sha256.is_none() || t.sha256.as_deref() == sha256)));
+        self.trusted.len() != before
+    }
+
+    /// Newest first.
+    pub fn trusted_infos(&self) -> Vec<TrustedInfo> {
+        self.trusted
+            .iter()
+            .rev()
+            .map(|t| TrustedInfo { path: t.path.display().to_string(), sha256: t.sha256.clone(), added_at: t.added_at })
+            .collect()
     }
 
     pub fn find_mut(&mut self, id: u64) -> Option<&mut Record> {
@@ -73,5 +103,40 @@ impl CatchStore {
     /// Newest first, as front ends show them.
     pub fn infos(&self) -> Vec<CatchInfo> {
         self.records.iter().rev().map(|r| r.info.clone()).collect()
+    }
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store(sha256: Option<&str>) -> CatchStore {
+        let trusted = Trusted { path: r"C:\x\App.exe".into(), sha256: sha256.map(str::to_owned), added_at: 1 };
+        CatchStore { trusted: vec![trusted], ..Default::default() }
+    }
+
+    #[test]
+    fn trust_always_needs_a_matching_hash() {
+        let path = Path::new(r"c:\x\app.exe");
+        assert!(store(Some("aa")).is_trusted(path, Some("aa")));
+        assert!(!store(Some("aa")).is_trusted(path, Some("bb")));
+        assert!(!store(Some("aa")).is_trusted(path, None));
+        assert!(!store(None).is_trusted(path, None));
+        assert!(!store(None).is_trusted(path, Some("aa")));
+    }
+
+    #[test]
+    fn revoking_takes_the_named_version_or_all_of_them() {
+        let path = Path::new(r"c:\x\app.exe");
+        let mut s = store(Some("aa"));
+        assert!(!s.revoke_trust(path, Some("bb")));
+        assert!(s.revoke_trust(path, Some("aa")));
+        let mut s = store(Some("aa"));
+        assert!(s.revoke_trust(path, None));
+        assert!(s.trusted.is_empty());
     }
 }

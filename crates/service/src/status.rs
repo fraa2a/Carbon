@@ -9,6 +9,7 @@ use carbon_proto::{Event, ModuleHealth, ModuleState, Protection, ServiceStatus};
 use tokio::sync::broadcast;
 
 use crate::modules::Module;
+use crate::system::security;
 
 #[derive(Clone)]
 pub struct StatusHub {
@@ -62,6 +63,10 @@ impl StatusHub {
             started_at: self.inner.started_at,
             protection: Protection::from_modules(&modules),
             modules,
+            av_status: {
+                let hub = self.clone();
+                security::av_status(move || hub.publish_if_changed())
+            },
         }
     }
 

@@ -2,27 +2,38 @@
 //!
 //! On a catch it freezes the program at once, cuts it off the internet, saves
 //! the catch and tells every front end. Nothing is deleted on its own: the
-//! user then removes the program (closed, its file put in quarantine) or lets
-//! it run (unfrozen, trusted, file put back). Both can be undone by the other.
+//! user then removes the program (closed, its file put in quarantine), only
+//! closes it, lets it run once, or trusts it (unfrozen, file put back).
+//! Windows' own programs cannot be trusted for good, only run once.
+//!
+//! The program that started a caught one is frozen too until the user
+//! decides, and coding agents may read some baits (see [`agents`]).
 
+mod agents;
+mod provenance;
 mod quarantine;
 mod store;
 mod trust;
 mod watch;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
-use carbon_proto::{CatchAction, CatchInfo, CatchState, Event, ModuleState, Outcome, ProtoError, Request, Response};
+use carbon_proto::{
+    AgentBypassEvent, CatchAction, CatchInfo, CatchState, Event, ModuleState, Outcome, ProtoError, Request, Response,
+};
 use ferrisetw::trace::UserTrace;
 use sha2::{Digest, Sha256};
 
 use super::{Module, ModuleContext, Reply};
 use crate::logging;
+use crate::modules::baits::system;
 use crate::system::process::{self, ProcessRef};
 use crate::system::firewall;
+use agents::{Agents, Bypass};
+use provenance::{Ancestor, ProcessFacts};
 use store::{CatchStore, Record, Trusted};
 use trust::{Rules, Verdict};
 
@@ -47,6 +58,9 @@ struct State {
     context: ModuleContext,
     /// Each run of a program is caught once, however many baits it opens.
     caught: HashMap<ProcessRef, u64>,
+    agents: Agents,
+    /// Reads already let through, so each is checked and recorded once.
+    bypassed: HashSet<(ProcessRef, PathBuf)>,
 }
 
 fn store_path() -> PathBuf {
@@ -70,8 +84,14 @@ impl Module for Guard {
         let store = CatchStore::load(&store_path())?;
         let (sink, mut touches) = tokio::sync::mpsc::unbounded_channel::<Touch>();
         let trace = watch::start(context.bait_index.clone(), sink, None);
-        *self.shared.state.lock().expect("guard lock") =
-            Some(State { store, rules: Rules::from_env(), context, caught: HashMap::new() });
+        *self.shared.state.lock().expect("guard lock") = Some(State {
+            store,
+            rules: Rules::from_env(),
+            context,
+            caught: HashMap::new(),
+            agents: Agents::load(logging::data_dir().join("agents.json")),
+            bypassed: HashSet::new(),
+        });
 
         let health = match trace {
             Ok(trace) => {
@@ -84,6 +104,9 @@ impl Module for Guard {
             }
         };
         *self.shared.health.lock().expect("guard lock") = Some(health);
+
+        let shared = self.shared.clone();
+        tokio::task::spawn_blocking(move || shared.detect_agents());
 
         let shared = self.shared.clone();
         tokio::spawn(async move {
@@ -124,6 +147,42 @@ impl Module for Guard {
                     .await
                     .unwrap_or_else(|e| Outcome::Error(ProtoError::Internal(e.to_string())))
             }),
+            Request::ListTrusted => Box::pin(async move {
+                let state = shared.state.lock().expect("guard lock");
+                let trusted = state.as_ref().map(|s| s.store.trusted_infos()).unwrap_or_default();
+                Outcome::Ok(Response::Trusted { trusted })
+            }),
+            Request::RevokeTrust { path, sha256 } => Box::pin(async move {
+                tokio::task::spawn_blocking(move || shared.revoke(&path, sha256.as_deref()))
+                    .await
+                    .unwrap_or_else(|e| Outcome::Error(ProtoError::Internal(e.to_string())))
+            }),
+            Request::GetAgents => Box::pin(async move {
+                tokio::task::spawn_blocking(move || {
+                    shared.detect_agents();
+                    shared.with_state(|state| Outcome::Ok(Response::Agents { agents: state.agents.info() }))
+                })
+                .await
+                .unwrap_or_else(|e| Outcome::Error(ProtoError::Internal(e.to_string())))
+            }),
+            Request::SetAgentsEnabled { enabled } => Box::pin(async move {
+                shared.change_agents(|agents| {
+                    agents.config.enabled = enabled;
+                    Ok(())
+                })
+            }),
+            Request::SetAgentEnabled { id, enabled } => Box::pin(async move {
+                shared.change_agents(|agents| match agents.set_enabled(&id, enabled) {
+                    true => Ok(()),
+                    false => Err(ProtoError::NotFound(format!("no coding agent called `{id}`"))),
+                })
+            }),
+            Request::SetAgentMode { mode } => Box::pin(async move {
+                shared.change_agents(|agents| {
+                    agents.config.mode = mode;
+                    Ok(())
+                })
+            }),
             _ => return None,
         };
         Some(reply)
@@ -131,6 +190,40 @@ impl Module for Guard {
 }
 
 impl Shared {
+    fn with_state(&self, f: impl FnOnce(&mut State) -> Outcome) -> Outcome {
+        match self.state.lock().expect("guard lock").as_mut() {
+            Some(state) => f(state),
+            None => Outcome::Error(ProtoError::Internal("the guard is not running".into())),
+        }
+    }
+
+    fn detect_agents(&self) {
+        // Outside the lock: catching must not wait for this.
+        let users = system::users().unwrap_or_else(|e| {
+            tracing::warn!("cannot list users: {e:#}");
+            Vec::new()
+        });
+        let detected = agents::detect_installed(&users);
+        if let Some(state) = self.state.lock().expect("guard lock").as_mut() {
+            state.agents.detected = detected;
+        }
+    }
+
+    fn change_agents(&self, change: impl FnOnce(&mut Agents) -> Result<(), ProtoError>) -> Outcome {
+        self.with_state(|state| {
+            if let Err(e) = change(&mut state.agents) {
+                return Outcome::Error(e);
+            }
+            // Reads let through so far are checked again under the new settings.
+            state.bypassed.clear();
+            if let Err(e) = state.agents.save() {
+                return Outcome::Error(ProtoError::Internal(format!("cannot save the change: {e:#}")));
+            }
+            state.publish_agents();
+            Outcome::Ok(Response::Agents { agents: state.agents.info() })
+        })
+    }
+
     fn on_touch(&self, touch: Touch) {
         let mut guard = self.state.lock().expect("guard lock");
         let Some(state) = guard.as_mut() else { return };
@@ -144,15 +237,20 @@ impl Shared {
             return;
         }
 
+        let read = (process, touch.hit.path.clone());
+        if !touch.is_write_or_delete && state.bypassed.contains(&read) {
+            return;
+        }
+
         let path = process::image_path(touch.pid);
         let sha256 = path.as_deref().and_then(file_sha256);
         let trusted = path.as_deref().is_some_and(|p| state.store.is_trusted(p, sha256.as_deref()));
-        let windows_host = match state.rules.judge(touch.pid, path.as_deref(), trusted) {
+        let (windows_host, shared_runtime) = match state.rules.judge(touch.pid, path.as_deref(), trusted) {
             Verdict::Ignore(reason) => {
                 tracing::info!(pid = touch.pid, path = ?path, bait = touch.hit.bait_id, "bait opened, ignored: {reason}");
                 return;
             }
-            Verdict::Act { windows_host } => windows_host,
+            Verdict::Act { windows_host, shared_runtime } => (windows_host, shared_runtime),
         };
 
         // Freeze first: every millisecond counts against a stealer.
@@ -168,8 +266,30 @@ impl Shared {
                 false
             }
         };
+        let facts = provenance::collect(process, path, sha256);
+        if let Some(bypass) = state.bypass(&facts, &touch) {
+            match if frozen { process::resume(process) } else { Ok(false) } {
+                Ok(_) => {
+                    if state.bypassed.len() >= 4096 {
+                        state.bypassed.clear();
+                    }
+                    state.bypassed.insert(read);
+                    state.record_bypass(bypass, &facts, &touch);
+                    return;
+                }
+                // Left frozen: report it, so the user can unfreeze it.
+                Err(e) => notes.push(format!("A coding agent may read this, but it could not be unfrozen: {e:#}.")),
+            }
+        }
+        let launcher = state.freeze_launcher(&facts, &mut notes);
+        let shared_runtime =
+            shared_runtime && facts.path.as_deref().is_some_and(|p| state.rules.is_genuine_runtime(p, facts.signed));
+        let ProcessFacts { path, sha256, signed, motw, cmdline, parent_process, .. } = facts;
         let mut filter_ids = Vec::new();
-        if let (Some(path), false) = (&path, windows_host) {
+        if shared_runtime {
+            tracing::warn!(pid = touch.pid, path = ?path, "a shared runtime opened a bait: it is frozen, but its file is never cut off or quarantined");
+        }
+        if let (Some(path), false) = (&path, windows_host || shared_runtime) {
             match firewall::block(path, "Carbon: caught program") {
                 Ok(ids) => filter_ids = ids,
                 Err(e) => notes.push(format!("Carbon could not cut its internet: {e:#}.")),
@@ -195,10 +315,16 @@ impl Shared {
             frozen,
             offline: !filter_ids.is_empty(),
             note: (!notes.is_empty()).then(|| notes.join(" ")),
+            parent_process,
+            cmdline,
+            sha256: sha256.clone(),
+            signed,
+            motw,
+            is_shared_runtime: shared_runtime,
         };
         tracing::warn!(catch = id, pid = touch.pid, path = ?path, bait = touch.hit.bait_id, frozen, "caught a program opening a bait");
         state.caught.insert(process, id);
-        state.store.records.push(Record { info, started: process.started, windows_host, filter_ids, quarantined: None, sha256 });
+        state.store.records.push(Record { info, started: process.started, windows_host, shared_runtime, filter_ids, quarantined: None, sha256, launcher });
         state.publish();
         let status = state.context.status.clone();
         drop(guard);
@@ -213,22 +339,40 @@ impl Shared {
         let Some(record) = state.store.find_mut(id) else {
             return Outcome::Error(ProtoError::NotFound(format!("no catch with id {id}")));
         };
+        if action == CatchAction::UnfreezeOnce && record.info.state != CatchState::Waiting {
+            return Outcome::Error(ProtoError::Invalid("This catch was already decided.".into()));
+        }
+        // Trusting a script host would let every script it runs through.
+        if action == CatchAction::Allow && record.windows_host {
+            return Outcome::Error(ProtoError::Invalid(
+                "Windows programs that run other code cannot be trusted for good. Use Unfreeze once.".into(),
+            ));
+        }
+        let mut trust_changed = false;
         let result = match action {
             CatchAction::Remove => remove(record),
             CatchAction::Allow => allow(record),
+            CatchAction::Kill => kill(record),
+            CatchAction::UnfreezeOnce => unfreeze_once(record),
         };
         if let Err(e) = &result {
             tracing::error!(catch = id, "{action:?} failed: {e:#}");
             record.info.note = Some(format!("{e:#}."));
         } else if action == CatchAction::Allow && !record.info.path.is_empty() {
             let path = record.info.path.clone();
-            let trusted = Trusted { path: PathBuf::from(&path), sha256: record.sha256.clone() };
-            if !state.store.is_trusted(&trusted.path, trusted.sha256.as_deref()) {
+            let trusted = Trusted { path: PathBuf::from(&path), sha256: record.sha256.clone(), added_at: unix_now() };
+            if trusted.sha256.is_none() {
+                record.info.note = Some("Carbon could not read its file, so it is not trusted from now on.".into());
+            } else if !state.store.is_trusted(&trusted.path, trusted.sha256.as_deref()) {
                 state.store.trusted.push(trusted);
+                trust_changed = true;
             }
             lift_earlier_blocks(&mut state.store.records, &path);
         }
         state.publish();
+        if trust_changed {
+            state.publish_trusted();
+        }
         let outcome = match result {
             Ok(()) => Outcome::Ok(Response::Catches { catches: state.store.infos() }),
             Err(e) => Outcome::Error(ProtoError::Internal(format!("{e:#}"))),
@@ -237,6 +381,28 @@ impl Shared {
         drop(guard);
         status.publish_if_changed();
         outcome
+    }
+
+    fn revoke(&self, path: &str, sha256: Option<&str>) -> Outcome {
+        let mut guard = self.state.lock().expect("guard lock");
+        let Some(state) = guard.as_mut() else {
+            return Outcome::Error(ProtoError::Internal("the guard is not running".into()));
+        };
+        if !state.store.revoke_trust(Path::new(path), sha256) {
+            return Outcome::Error(ProtoError::NotFound(format!("`{path}` is not trusted")));
+        }
+        // A run that was let through is watched again.
+        let store = &state.store;
+        state.caught.retain(|_, id| {
+            !store.records.iter().any(|r| {
+                r.info.id == *id && r.info.state == CatchState::Allowed && r.info.path.eq_ignore_ascii_case(path)
+            })
+        });
+        if let Err(e) = state.store.save(&store_path()) {
+            return Outcome::Error(ProtoError::Internal(format!("cannot save the change: {e:#}")));
+        }
+        state.publish_trusted();
+        Outcome::Ok(Response::Trusted { trusted: state.store.trusted_infos() })
     }
 }
 
@@ -250,34 +416,155 @@ impl State {
         }
         let _ = self.context.events.send(Event::CatchesChanged { catches: self.store.infos() });
     }
+
+    fn publish_agents(&self) {
+        let _ = self.context.events.send(Event::AgentsChanged { agents: self.agents.info() });
+    }
+
+    fn bypass(&mut self, facts: &ProcessFacts, touch: &Touch) -> Option<Bypass> {
+        // What Carbon itself starts is its own test: never let through, even
+        // when a coding agent started a development run of the service.
+        if facts.ancestry.first().is_some_and(|a| a.process.pid == std::process::id()) {
+            return None;
+        }
+        let store = &self.store;
+        self.agents.evaluate_bypass(
+            facts,
+            &touch.hit.bait_id,
+            touch.is_write_or_delete,
+            &mut agents::inspect,
+            &mut |path| is_trusted_program(store, path),
+        )
+    }
+
+    fn record_bypass(&mut self, bypass: Bypass, facts: &ProcessFacts, touch: &Touch) {
+        let child_path = facts.path.as_deref().map(|p| p.display().to_string()).unwrap_or_default();
+        let child = facts.path.as_deref().and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned());
+        tracing::info!(pid = touch.pid, path = %child_path, bait = touch.hit.bait_id, agent = bypass.agent, "bait read let through: {}", bypass.reason);
+        self.agents.record(AgentBypassEvent {
+            at: unix_now(),
+            agent: bypass.agent.into(),
+            child: child.unwrap_or_default(),
+            child_path,
+            bait: touch.hit.title.clone(),
+            file: touch.hit.path.display().to_string(),
+            reason: bypass.reason,
+        });
+        if let Err(e) = self.agents.save() {
+            tracing::error!("cannot save the bypass history: {e:#}");
+        }
+        self.publish_agents();
+    }
+
+    /// Freezes the program that started a caught one, so it cannot start
+    /// another. Carbon, Windows, Defender, coding agents and trusted programs
+    /// keep running.
+    fn freeze_launcher(&mut self, facts: &ProcessFacts, notes: &mut Vec<String>) -> Option<ProcessRef> {
+        let parent: &Ancestor = facts.ancestry.first()?;
+        let path = parent.path.as_deref()?;
+        let store = &self.store;
+        let verdict = self.rules.judge(parent.process.pid, Some(path), is_trusted_program(store, path));
+        if !may_freeze_launcher(parent, &verdict, std::env::current_exe().ok().as_deref())
+            || self.agents.is_agent(parent, &mut agents::inspect, &mut |path| is_trusted_program(store, path))
+        {
+            return None;
+        }
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        match process::freeze(parent.process) {
+            Ok(true) => {
+                notes.push(format!("{name}, which started it, is frozen too until you decide."));
+                Some(parent.process)
+            }
+            Ok(false) => None,
+            Err(e) => {
+                notes.push(format!("Carbon could not freeze {name}, which started it: {e:#}."));
+                None
+            }
+        }
+    }
+
+    fn publish_trusted(&self) {
+        let _ = self.context.events.send(Event::TrustedChanged { trusted: self.store.trusted_infos() });
+    }
 }
 
-/// Closes the program and moves its file to quarantine. Windows' own
-/// programs are only closed: Windows needs their file.
-fn remove(record: &mut Record) -> anyhow::Result<()> {
-    if record.info.state == CatchState::Removed {
-        return Ok(());
-    }
+/// Closes the program, if this run of it is still there.
+fn close(record: &mut Record) -> anyhow::Result<()> {
     let process = ProcessRef { pid: record.info.pid, started: record.started };
     process::kill(process).context("Carbon could not close it")?;
     record.info.frozen = false;
-    if !record.windows_host && !record.info.path.is_empty() {
+    Ok(())
+}
+
+/// Never the service itself or what is installed with it, nor anything of
+/// Windows (script hosts included) or Defender.
+fn may_freeze_launcher(parent: &Ancestor, verdict: &Verdict, service: Option<&Path>) -> bool {
+    let carbon = parent.process.pid == std::process::id()
+        || service.and_then(Path::parent).is_some_and(|dir| parent.path.as_deref().and_then(Path::parent) == Some(dir));
+    !carbon && matches!(verdict, Verdict::Act { windows_host: false, .. })
+}
+
+/// Unfreezes the program that started the caught one, if Carbon froze it.
+fn release_launcher(record: &mut Record) -> anyhow::Result<()> {
+    if let Some(launcher) = record.launcher {
+        process::resume(launcher).context("The program that started it could not be unfrozen")?;
+        record.launcher = None;
+    }
+    Ok(())
+}
+
+/// Closes the program and moves its file to quarantine. Windows' own programs
+/// and shared runtimes are only closed: others need their file.
+fn remove(record: &mut Record) -> anyhow::Result<()> {
+    if record.quarantined.is_some() {
+        return Ok(());
+    }
+    close(record)?;
+    release_launcher(record)?;
+    let keep_file = record.windows_host || record.shared_runtime;
+    if !keep_file && !record.info.path.is_empty() {
         let stored = quarantine::put_away(Path::new(&record.info.path), &quarantine_dir(), &record.info.id.to_string())
             .context("It is closed, but its file could not be moved to quarantine")?;
         record.quarantined = Some(stored);
     }
     record.info.state = CatchState::Removed;
-    record.info.note = None;
+    record.info.note = keep_file.then(|| "Closed. Its file stays, because other programs need it.".into());
     Ok(())
 }
 
-/// Puts the file back if it was removed, gives the internet back and
-/// unfreezes the program.
+/// Closes the program and leaves its file alone. Its firewall block stays.
+fn kill(record: &mut Record) -> anyhow::Result<()> {
+    close(record)?;
+    release_launcher(record)?;
+    if record.quarantined.is_none() {
+        record.info.state = CatchState::Removed;
+        record.info.note = Some("Closed without quarantine.".into());
+    }
+    Ok(())
+}
+
+/// Puts the file back if it was removed, then lets the program run.
 fn allow(record: &mut Record) -> anyhow::Result<()> {
     if let Some(stored) = &record.quarantined {
         quarantine::restore(stored, Path::new(&record.info.path)).context("Its file could not be put back")?;
         record.quarantined = None;
     }
+    release(record)?;
+    record.info.state = CatchState::Allowed;
+    record.info.note = None;
+    Ok(())
+}
+
+/// Lets this run go on without trusting the program.
+fn unfreeze_once(record: &mut Record) -> anyhow::Result<()> {
+    release(record)?;
+    record.info.state = CatchState::Allowed;
+    record.info.note = Some("Allowed once (not trusted)".into());
+    Ok(())
+}
+
+/// Gives the internet back and unfreezes the program.
+fn release(record: &mut Record) -> anyhow::Result<()> {
     firewall::unblock(&record.filter_ids).context("Its internet could not be given back")?;
     record.filter_ids.clear();
     record.info.offline = false;
@@ -286,9 +573,7 @@ fn allow(record: &mut Record) -> anyhow::Result<()> {
         process::resume(process).context("It could not be unfrozen")?;
         record.info.frozen = false;
     }
-    record.info.state = CatchState::Allowed;
-    record.info.note = None;
-    Ok(())
+    release_launcher(record)
 }
 
 /// An earlier catch of the same program, even one the user removed, keeps
@@ -308,6 +593,12 @@ fn lift_earlier_blocks(records: &mut [Record], path: &str) {
             }
         }
     }
+}
+
+fn is_trusted_program(store: &CatchStore, path: &Path) -> bool {
+    // Hash only when some version of this program is trusted at all.
+    store.trusted.iter().any(|t| t.path.as_os_str().eq_ignore_ascii_case(path.as_os_str()))
+        && store.is_trusted(path, file_sha256(path).as_deref())
 }
 
 fn file_sha256(path: &Path) -> Option<String> {
@@ -364,7 +655,27 @@ pub fn watch_only(
     while let Some(touch) = touches.blocking_recv() {
         let path = process::image_path(touch.pid);
         let verdict = rules.judge(touch.pid, path.as_deref(), false);
-        println!("{} opened by pid {} ({}): {verdict:?}", touch.hit.path.display(), touch.pid, path.map(|p| p.display().to_string()).unwrap_or_else(|| "unknown".into()));
+        let what = if touch.is_write_or_delete { "changed" } else { "opened" };
+        println!("{} {what} by pid {} ({}): {verdict:?}", touch.hit.path.display(), touch.pid, path.map(|p| p.display().to_string()).unwrap_or_else(|| "unknown".into()));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_service_and_windows_are_never_frozen_as_launchers() {
+        let service = Path::new(r"C:\Carbon\carbon-svc.exe");
+        let parent = |pid, path: &str| Ancestor { process: ProcessRef { pid, started: 1 }, path: Some(path.into()) };
+        let other = Verdict::Act { windows_host: false, shared_runtime: false };
+        let may = |p: Ancestor, v: &Verdict| may_freeze_launcher(&p, v, Some(service));
+        assert!(may(parent(9, r"C:\x\fake.exe"), &other));
+        assert!(!may(parent(std::process::id(), r"C:\x\fake.exe"), &other));
+        assert!(!may(parent(9, r"C:\Carbon\carbon.exe"), &other));
+        let host = Verdict::Act { windows_host: true, shared_runtime: false };
+        assert!(!may(parent(9, r"C:\Windows\System32\cmd.exe"), &host));
+        assert!(!may(parent(9, r"C:\Windows\explorer.exe"), &Verdict::Ignore("part of Windows")));
+    }
 }

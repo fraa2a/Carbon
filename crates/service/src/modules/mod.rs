@@ -16,6 +16,7 @@ pub mod apps;
 pub mod baits;
 pub mod guard;
 pub mod link;
+pub mod selftest;
 pub mod shield;
 
 /// The answer to a request, computed off the pipe's task.
@@ -71,5 +72,6 @@ pub fn all() -> Vec<Arc<dyn Module>> {
         Arc::new(guard::Guard::default()),
         Arc::new(shield::Shield::default()),
         Arc::new(apps::Apps::default()),
+        Arc::new(selftest::SelfTest::default()),
     ]
 }

@@ -1,12 +1,15 @@
-//! Reads Windows' table of TCP connections, with the process that owns each.
+//! Reads Windows' tables of TCP connections and UDP ports, with the process
+//! that owns each.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+use std::sync::Once;
 
 use anyhow::bail;
 use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, NO_ERROR};
 use windows::Win32::NetworkManagement::IpHelper::{
-    GetExtendedTcpTable, MIB_TCP_STATE_ESTAB, MIB_TCP_STATE_LISTEN, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID,
-    TCP_TABLE_OWNER_PID_ALL,
+    GetExtendedTcpTable, GetExtendedUdpTable, MIB_TCP_STATE_ESTAB, MIB_TCP_STATE_LISTEN, MIB_TCP6ROW_OWNER_PID,
+    MIB_TCPROW_OWNER_PID, MIB_UDP6ROW_OWNER_PID, MIB_UDPROW_OWNER_PID, TCP_TABLE_OWNER_PID_ALL, UDP_TABLE_OWNER_PID,
 };
 use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6};
 
@@ -16,6 +19,8 @@ pub enum Kind {
     Connected { remote: IpAddr },
     /// Waits for connections from other computers.
     Listening,
+    /// An open UDP port. Windows does not say who it talks to.
+    Udp { port: u16 },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -24,12 +29,13 @@ pub struct Socket {
     pub kind: Kind,
 }
 
-/// Every TCP socket that reaches beyond this PC. Loopback ones (programs
-/// talking to each other, such as browsers to Carbon's DNS) are left out.
+/// Every TCP and UDP socket that reaches beyond this PC. Loopback ones
+/// (programs talking to each other, such as browsers to Carbon's DNS) are left
+/// out. Failing to read UDP only loses the UDP ports.
 pub fn sockets() -> anyhow::Result<Vec<Socket>> {
     let mut found = Vec::new();
 
-    let v4 = read(AF_INET.0 as u32)?;
+    let v4 = read_tcp(AF_INET.0 as u32)?;
     for row in rows::<MIB_TCPROW_OWNER_PID>(&v4) {
         let local = Ipv4Addr::from(u32::from_be(row.dwLocalAddr));
         let remote = Ipv4Addr::from(u32::from_be(row.dwRemoteAddr));
@@ -38,7 +44,7 @@ pub fn sockets() -> anyhow::Result<Vec<Socket>> {
         }
     }
 
-    let v6 = read(AF_INET6.0 as u32)?;
+    let v6 = read_tcp(AF_INET6.0 as u32)?;
     for row in rows::<MIB_TCP6ROW_OWNER_PID>(&v6) {
         let local = Ipv6Addr::from(row.ucLocalAddr);
         let remote = Ipv6Addr::from(row.ucRemoteAddr);
@@ -47,7 +53,33 @@ pub fn sockets() -> anyhow::Result<Vec<Socket>> {
             found.push(Socket { pid: row.dwOwningPid, kind });
         }
     }
+
+    match udp_sockets() {
+        Ok(udp) => found.extend(udp),
+        Err(e) => {
+            static WARNED: Once = Once::new();
+            WARNED.call_once(|| tracing::warn!("UDP ports are not shown: {e:#}"));
+        }
+    }
     Ok(found)
+}
+
+fn udp_sockets() -> anyhow::Result<Vec<Socket>> {
+    let mut found = Vec::new();
+    for row in rows::<MIB_UDPROW_OWNER_PID>(&read_udp(AF_INET.0 as u32)?) {
+        let local = Ipv4Addr::from(u32::from_be(row.dwLocalAddr));
+        found.extend(udp_socket(row.dwOwningPid, IpAddr::V4(local), row.dwLocalPort));
+    }
+    for row in rows::<MIB_UDP6ROW_OWNER_PID>(&read_udp(AF_INET6.0 as u32)?) {
+        let local = Ipv6Addr::from(row.ucLocalAddr);
+        found.extend(udp_socket(row.dwOwningPid, IpAddr::V6(local), row.dwLocalPort));
+    }
+    Ok(found)
+}
+
+/// `port` is in network byte order, in the low half.
+fn udp_socket(pid: u32, local: IpAddr, port: u32) -> Option<Socket> {
+    (!local.to_canonical().is_loopback()).then(|| Socket { pid, kind: Kind::Udp { port: u16::from_be(port as u16) } })
 }
 
 fn classify(state: u32, local: IpAddr, remote: IpAddr) -> Option<Kind> {
@@ -60,16 +92,24 @@ fn classify(state: u32, local: IpAddr, remote: IpAddr) -> Option<Kind> {
     }
 }
 
-/// The raw table for one address family. The table can grow between the
-/// size query and the read, so the read is retried a few times.
-fn read(family: u32) -> anyhow::Result<Vec<u8>> {
+fn read_tcp(family: u32) -> anyhow::Result<Vec<u8>> {
+    // SAFETY: `read` passes a buffer of at least `size` bytes, or none.
+    read(|buffer, size| unsafe { GetExtendedTcpTable(buffer, size, false, family, TCP_TABLE_OWNER_PID_ALL, 0) })
+}
+
+fn read_udp(family: u32) -> anyhow::Result<Vec<u8>> {
+    // SAFETY: `read` passes a buffer of at least `size` bytes, or none.
+    read(|buffer, size| unsafe { GetExtendedUdpTable(buffer, size, false, family, UDP_TABLE_OWNER_PID, 0) })
+}
+
+/// One raw table. It can grow between the size query and the read, so the
+/// read is retried a few times.
+fn read(table: impl Fn(Option<*mut core::ffi::c_void>, &mut u32) -> u32) -> anyhow::Result<Vec<u8>> {
     let mut size = 0u32;
     for _ in 0..4 {
         let mut buffer = vec![0u8; size as usize];
         let pointer = if buffer.is_empty() { None } else { Some(buffer.as_mut_ptr().cast()) };
-        // SAFETY: `size` holds the buffer's length; Windows writes at most that much.
-        let code = unsafe { GetExtendedTcpTable(pointer, &mut size, false, family, TCP_TABLE_OWNER_PID_ALL, 0) };
-        match code {
+        match table(pointer, &mut size) {
             c if c == NO_ERROR.0 && !buffer.is_empty() => return Ok(buffer),
             c if c == ERROR_INSUFFICIENT_BUFFER.0 || c == NO_ERROR.0 => size += 4096,
             c => bail!("Windows would not list the connections (error {c})"),
@@ -120,6 +160,19 @@ mod tests {
         // A count larger than the buffer holds stops at what is there.
         buffer[0] = 9;
         assert_eq!(rows::<MIB_TCPROW_OWNER_PID>(&buffer).len(), 2);
+    }
+
+    #[test]
+    fn lists_real_udp_ports_but_not_loopback_ones() {
+        let open = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+        let local = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let listed = |socket: &std::net::UdpSocket| {
+            let port = socket.local_addr().unwrap().port();
+            let own = Kind::Udp { port };
+            udp_sockets().unwrap().iter().any(|s| s.pid == std::process::id() && s.kind == own)
+        };
+        assert!(listed(&open));
+        assert!(!listed(&local));
     }
 
     #[test]

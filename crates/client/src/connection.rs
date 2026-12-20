@@ -49,7 +49,7 @@ pub(crate) async fn run(
     on_change: OnChange,
 ) {
     let mut cell = StateCell {
-        state: AppState { connection: Connection::Connecting, status: None, baits: None, baits_checked_at: None, catches: None, shield: None, apps: None },
+        state: AppState { connection: Connection::Connecting, status: None, baits: None, baits_checked_at: None, catches: None, shield: None, apps: None, trusted: None, agents: None },
         on_change,
     };
     (cell.on_change)(&cell.state);
@@ -71,6 +71,8 @@ pub(crate) async fn run(
             s.catches = None;
             s.shield = None;
             s.apps = None;
+            s.trusted = None;
+            s.agents = None;
         });
         if !wait_before_retry(&mut inbox).await {
             return;
@@ -130,6 +132,8 @@ async fn session(
         Request::ListCatches,
         Request::GetShield,
         Request::ListApps,
+        Request::ListTrusted,
+        Request::GetAgents,
     ];
     for request in opening {
         let id = next_id;
@@ -208,6 +212,16 @@ fn handle_message(
                     let apps = apps.clone();
                     cell.update(|s| s.apps = Some(apps));
                 }
+                Ok(Response::Trusted { trusted }) => {
+                    let trusted = trusted.clone();
+                    cell.update(|s| s.trusted = Some(trusted));
+                }
+                Ok(Response::Agents { agents }) => {
+                    let agents = agents.clone();
+                    cell.update(|s| s.agents = Some(agents));
+                }
+                // Only its waiter wants the result.
+                Ok(Response::SafeTest { .. }) => {}
                 Err(error) if id == 1 => return Err(error.to_string()),
                 Err(_) => {}
             }
@@ -226,6 +240,12 @@ fn handle_message(
         }
         ServerMessage::Event { event: Event::AppsChanged { apps } } => {
             cell.update(|s| s.apps = Some(apps));
+        }
+        ServerMessage::Event { event: Event::TrustedChanged { trusted } } => {
+            cell.update(|s| s.trusted = Some(trusted));
+        }
+        ServerMessage::Event { event: Event::AgentsChanged { agents } } => {
+            cell.update(|s| s.agents = Some(agents));
         }
         ServerMessage::Event { event: Event::BaitsChanged { baits, checked_at } } => {
             cell.update(|s| {
