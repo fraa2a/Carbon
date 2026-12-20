@@ -23,9 +23,12 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '24'
+      - name: Install NSIS
+        shell: pwsh
+        run: choco install nsis -y --no-progress
       - name: Install pinned Rust toolchain
         run: rustup toolchain install 1.98.1 --profile minimal && rustup default 1.98.1
-      - name: Build release package
+      - name: Build Windows installer
         shell: pwsh
         run: ./installer/package.ps1
       - name: Upload GitHub Release assets
@@ -35,8 +38,8 @@ jobs:
         shell: pwsh
         run: |
           $tag = '${{ github.ref_name }}'
-          $assets = Get-ChildItem -Path dist -File | Where-Object { $_.Extension -in @('.zip', '.sha256') } | Select-Object -ExpandProperty FullName
-          if (-not $assets) { throw 'No release assets found in dist/' }
+          $assets = Get-ChildItem -Path dist -File | Where-Object { $_.Name -like 'Carbon-Setup-*.exe*' } | Select-Object -ExpandProperty FullName
+          if (-not $assets) { throw 'No installer assets found in dist/' }
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag @assets --clobber
