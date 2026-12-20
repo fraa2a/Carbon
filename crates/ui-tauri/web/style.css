@@ -427,6 +427,9 @@ main {
   scrollbar-color: #484848 transparent;
   scrollbar-width: thin;
 }
+main:only-child {
+  margin-left: 8px;
+}
 .page {
   max-width: 1000px;
   min-height: 100%;
@@ -625,6 +628,19 @@ main {
   font-size: 14px;
   margin-top: 4px;
   max-width: 52ch;
+}
+.offline.hero {
+  flex-direction: column;
+  justify-content: center;
+  gap: 0;
+  margin: auto;
+  text-align: center;
+}
+.offline img {
+  margin-bottom: 22px;
+}
+.offline .tools {
+  margin-top: 24px;
 }
 .layers {
   display: grid;

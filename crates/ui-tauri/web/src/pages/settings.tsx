@@ -61,6 +61,7 @@ export function Settings({ s, actions, manage }: ViewProps) {
               Open logs
             </Button>
           </li>
+          <Updates version={saved?.version} actions={actions} />
         </ul>
       </Card>
       {manage && s.agents && (
@@ -87,6 +88,48 @@ export function Settings({ s, actions, manage }: ViewProps) {
         BY 4.0
       </p>
     </>
+  );
+}
+
+function Updates({ version, actions }: { version?: string; actions: Actions }) {
+  // Empty after a check that found nothing newer.
+  const [newer, setNewer] = useState<string | null>(null);
+  const [step, setStep] = useState<"" | "Checking" | "Downloading">("");
+  const run = async (name: typeof step, job: () => Promise<unknown>) => {
+    setStep(name);
+    await actions.run("update", job);
+    setStep("");
+  };
+  const check = () =>
+    run("Checking", async () =>
+      setNewer(
+        (await desktop!.core.invoke<string | null>("check_update")) ?? "",
+      ),
+    );
+  const install = () =>
+    run("Downloading", () => desktop!.core.invoke("install_update"));
+  return (
+    <li>
+      <div className="wording">
+        <strong>Updates</strong>
+        <p aria-live="polite">
+          {newer
+            ? `Carbon ${newer} is available. The installer opens once it is downloaded.`
+            : newer === ""
+              ? `Carbon ${version} is the latest version.`
+              : `You have Carbon ${version ?? ""}.`}
+        </p>
+      </div>
+      <Button
+        variant={newer ? "default" : "outline"}
+        size="sm"
+        disabled={!!step}
+        onClick={() => void (newer ? install() : check())}
+      >
+        <Icon name="refresh" className={step ? "spin" : ""} />
+        {step || (newer ? `Install ${newer}` : "Check for updates")}
+      </Button>
+    </li>
   );
 }
 

@@ -283,7 +283,7 @@ dependencies = [
 
 [[package]]
 name = "carbon-client"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "carbon-proto",
  "thiserror 2.0.21",
@@ -293,7 +293,7 @@ dependencies = [
 
 [[package]]
 name = "carbon-proto"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -303,7 +303,7 @@ dependencies = [
 
 [[package]]
 name = "carbon-service"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -328,11 +328,14 @@ dependencies = [
 
 [[package]]
 name = "carbon-ui-tauri"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "carbon-client",
  "png",
+ "reqwest",
  "serde",
+ "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "windows 0.101.0",

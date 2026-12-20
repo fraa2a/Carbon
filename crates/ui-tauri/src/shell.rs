@@ -1,6 +1,7 @@
 //! What ties the window to Windows: the tray icon, one window per user,
 //! opening in the tray at sign-in, and the window frame.
 
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -15,7 +16,7 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForSingleObject};
 use windows::Win32::UI::WindowsAndMessaging::{
-    IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_YESNO, MessageBoxW, SW_SHOWNORMAL,
+    IDRETRY, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_OK, MB_RETRYCANCEL, MB_SETFOREGROUND, MB_YESNO, MessageBoxW, SW_SHOWNORMAL,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::core::{HSTRING, w};
@@ -50,14 +51,14 @@ pub fn start_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
-            "open" => bring_up(app),
+            "open" => crate::open_window(app, false),
             "exit" if !EXIT_PENDING.load(Ordering::Acquire) => app.exit(0),
             "stop-and-exit" => request_service_exit(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
-                bring_up(tray.app_handle());
+                crate::open_window(tray.app_handle(), false);
             }
         })
         .build(app)
@@ -239,12 +240,27 @@ pub fn open_logs() -> std::io::Result<()> {
 /// an error.
 pub fn relaunch_elevated() -> windows::core::Result<()> {
     let exe = std::env::current_exe().map_err(|_| windows::core::Error::from_thread())?;
+    run_elevated(&exe, REPLACE_FLAG)
+}
+
+/// Blocks while the Windows permission prompt is open, so never call it on the
+/// main thread.
+pub fn run_elevated(program: &Path, arguments: &str) -> windows::core::Result<()> {
     // SAFETY: every string outlives the call.
     let result = unsafe {
-        ShellExecuteW(None, w!("runas"), &HSTRING::from(exe.as_os_str()), &HSTRING::from(REPLACE_FLAG), None, SW_SHOWNORMAL)
+        ShellExecuteW(None, w!("runas"), &HSTRING::from(program.as_os_str()), &HSTRING::from(arguments), None, SW_SHOWNORMAL)
     };
     // Above 32 means started, for historical reasons.
     if result.0 as isize > 32 { Ok(()) } else { Err(windows::core::Error::from_thread()) }
+}
+
+/// Says why Carbon cannot open. Returns whether to try again.
+pub fn ask_to_retry(reason: &str) -> bool {
+    let text = format!("{reason}\n\nCarbon cannot open without its service.");
+    // SAFETY: the string stays alive until the dialog returns.
+    unsafe {
+        MessageBoxW(None, &HSTRING::from(text), w!("Carbon"), MB_RETRYCANCEL | MB_ICONWARNING | MB_SETFOREGROUND) == IDRETRY
+    }
 }
 
 /// The frame Windows draws around Carbon's own top bar: round corners, a

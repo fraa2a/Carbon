@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { base, entry, health, load, off } from "./fixture.js";
+import { base, entry, health, load, off, offline } from "./fixture.js";
 
 const labels = [
   "Baits",
@@ -235,4 +235,38 @@ test("a bait with a warning turns on only after the question", async ({
   expect(await sent(page)).toEqual([
     { type: "set_bait_enabled", id: "ssh-key", enabled: true },
   ]);
+});
+
+test("without the service only starting it is offered", async ({
+  page,
+}, info) => {
+  await load(page, offline);
+  await expect(page.getByRole("navigation")).toHaveCount(0);
+  const start = page.getByRole("button", { name: "Start the service" });
+  await page.screenshot({ path: info.outputPath("offline.png") });
+  await page.evaluate(() => (window.fail = true));
+  await start.click();
+  await expect(page.getByText("Windows needs your permission")).toBeVisible();
+  await expect(start).toBeEnabled();
+  await page.evaluate((s) => window.emit({ ...s, revision: 2 }), base);
+  await expect(page.getByRole("heading", { name: "Protected" })).toBeVisible();
+  expect(await sent(page)).toEqual(["start_service"]);
+});
+
+test("an update is installed only after a second click", async ({
+  page,
+}, info) => {
+  await load(page);
+  await open(page, "Settings");
+  const check = page.getByRole("button", { name: "Check for updates" });
+  await check.click();
+  await expect(page.getByText("is the latest version")).toBeVisible();
+  await page.evaluate(() => (window.newer = "0.3.0"));
+  await check.click();
+  const install = page.getByRole("button", { name: "Install 0.3.0" });
+  await expect(install).toBeVisible();
+  await page.screenshot({ path: info.outputPath("update.png") });
+  expect(await sent(page)).toEqual([]);
+  await install.click();
+  await expect.poll(() => sent(page)).toEqual(["install_update"]);
 });

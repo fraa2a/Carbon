@@ -279,7 +279,7 @@ fn verdict(
     problems: &[Problem],
 ) -> (&'static str, String, Tone) {
     if let Connection::Unavailable { reason } = &state.connection {
-        let detail = format!("{}. Carbon keeps trying to reach it.", capitalize(reason));
+        let detail = format!("{}.", capitalize(reason));
         return ("Not protected", detail, Tone::Bad);
     }
     let Some(status) = status else {

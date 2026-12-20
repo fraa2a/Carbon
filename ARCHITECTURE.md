@@ -144,6 +144,16 @@ to stop Carbon. It leaves the app open on cancellation or an unverified stop.
 There is no webview or service-protocol command for this action. It changes
 neither installation nor automatic startup policy.
 
+The window opens only once the service answers (`service.rs`). When the
+service is off, the app starts it; without the rights to do so, Windows asks
+for permission and an elevated Carbon takes over. If that is refused, the
+window does not open. A service that stops while the window is open leaves one
+screen with a button to start it.
+
+**Check for updates** in Settings (`update.rs`) asks GitHub for the latest
+release, only when pressed. Installing downloads the installer, compares it
+with its `.sha256` file and starts it.
+
 ## Test package (`installer/`)
 
 Run `installer/package.ps1` in a clean Windows x64 checkout to build a
