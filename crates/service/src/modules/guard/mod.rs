@@ -504,6 +504,9 @@ impl Shared {
             if action == CatchAction::Remove && !quarantine_dir().join(format!("{id}.quarantined")).exists() {
                 record.decision_pending = None;
             }
+            if e.is::<quarantine::PlaceTaken>() {
+                record.decision_pending = None;
+            }
             tracing::error!(catch = id, "{action:?} failed: {e:#}");
             record.info.note = Some(format!("{e:#}."));
         } else if action == CatchAction::Allow && !record.info.path.is_empty() {
@@ -565,9 +568,7 @@ impl Shared {
         let Some(stored) = &record.quarantined else {
             return Outcome::Error(ProtoError::Invalid("This program is not in quarantine.".into()));
         };
-        if record.decision_pending.is_some() {
-            return Outcome::Error(ProtoError::Invalid("Finish the pending decision first.".into()));
-        }
+        // Also the way out of a restore that could not finish.
         match std::fs::remove_file(stored) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 return Outcome::Error(ProtoError::Internal(format!("Cannot delete the quarantined file: {e}")));

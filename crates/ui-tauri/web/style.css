@@ -440,6 +440,10 @@ main:only-child {
   gap: 18px;
   animation: page-in 0.22s var(--ease);
 }
+/* These fill the window exactly. What is long scrolls inside its card. */
+.page:has(> .hero, > .table) {
+  height: 100%;
+}
 @keyframes page-in {
   from {
     opacity: 0;
@@ -667,8 +671,17 @@ main:only-child {
 .layer p {
   margin-top: 2px;
 }
+.hero p,
+.layer p {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
 .panels {
   flex: 1;
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr);
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 14px;
@@ -676,7 +689,37 @@ main:only-child {
 .panels > .card {
   display: flex;
   flex-direction: column;
-  min-height: 250px;
+  min-height: 0;
+  overflow: hidden;
+}
+.panels .rows {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #484848 transparent;
+}
+/* A row that does not fit wraps into a second column, which is cut off. */
+.panels .stopped {
+  display: flex;
+  flex-flow: column wrap;
+  align-content: flex-start;
+  column-gap: 20px;
+  overflow: hidden;
+}
+.stopped > li {
+  flex: none;
+  width: 100%;
+}
+.panels .stopped strong,
+.panels .stopped p {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.panels .empty {
+  padding-block: 12px;
 }
 .panels > :only-child {
   grid-column: 1 / -1;
@@ -686,6 +729,20 @@ main:only-child {
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   overflow: hidden;
+}
+.review {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.review > header,
+.review > footer {
+  flex: none;
+}
+.review > .facts {
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #484848 transparent;
 }
 .review > header {
   justify-content: flex-start;
@@ -851,8 +908,16 @@ main:only-child {
 .table li > :last-child {
   justify-self: end;
 }
+.table {
+  min-height: 0;
+}
 .table ul {
+  flex: 1;
+  min-height: 0;
   padding: 0 8px 8px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #484848 transparent;
 }
 .table li {
   position: relative;
@@ -883,6 +948,8 @@ main:only-child {
   display: flex;
   flex-direction: column;
   flex: 1;
+}
+.log {
   min-height: 300px;
 }
 .table > footer,
@@ -1098,8 +1165,7 @@ main:only-child {
 }
 
 @media (max-width: 1000px) {
-  .columns,
-  .panels {
+  .columns {
     grid-template-columns: 1fr;
   }
 }

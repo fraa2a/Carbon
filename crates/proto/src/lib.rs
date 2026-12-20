@@ -196,9 +196,9 @@ impl std::fmt::Display for ProtoError {
             ProtoError::VersionMismatch(m) => write!(f, "protocol version mismatch: {m}"),
             ProtoError::NotIntroduced(m) => write!(f, "hello expected first: {m}"),
             ProtoError::NotFound(m) => write!(f, "not found: {m}"),
-            ProtoError::Invalid(m) => write!(f, "not valid: {m}"),
+            ProtoError::Invalid(m) => write!(f, "{m}"),
             ProtoError::NeedsAdmin(m) => write!(f, "{m}"),
-            ProtoError::Internal(m) => write!(f, "service error: {m}"),
+            ProtoError::Internal(m) => write!(f, "{m}"),
         }
     }
 }

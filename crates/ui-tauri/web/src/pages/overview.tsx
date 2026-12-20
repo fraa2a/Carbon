@@ -200,11 +200,15 @@ function Problems({ s, go, manage }: Omit<ViewProps, "actions">) {
   );
 }
 
-/** Programs Carbon shut down. The ones the user let run are not threats. */
+const WEEK = 7 * 24 * 60 * 60;
+
+/** Programs Carbon shut down this week. The ones the user let run are not
+ * threats. Rows that do not fit the window are left out, see .stopped. */
 function Stopped({ s, go }: Pick<ViewProps, "s" | "go">) {
   const stopped = (s.history ?? [])
     .filter((e) => e.fate === "quarantined" || e.fate === "closed")
-    .slice(0, 4);
+    .filter((e) => e.at > Date.now() / 1000 - WEEK)
+    .slice(0, 8);
   const programOf = usePrograms(stopped.map((e) => e.path));
   return (
     <Card
@@ -220,13 +224,13 @@ function Stopped({ s, go }: Pick<ViewProps, "s" | "go">) {
       {!s.history ? (
         <Loading>Loading history</Loading>
       ) : stopped.length ? (
-        <ul className="rows">
+        <ul className="rows stopped">
           {stopped.map((e) => (
             <li key={e.id}>
               <ProgramIcon src={programOf(e.path).icon} />
               <div className="wording">
-                <strong>{e.process}</strong>
-                <p>
+                <strong title={e.process}>{e.process}</strong>
+                <p title={`${e.what}, ${e.ago}`}>
                   {e.what}, {e.ago}
                 </p>
               </div>
@@ -235,7 +239,7 @@ function Stopped({ s, go }: Pick<ViewProps, "s" | "go">) {
           ))}
         </ul>
       ) : (
-        <Empty icon="decoy" title="No thief so far" />
+        <Empty icon="decoy" title="Nothing stopped in the last 7 days" />
       )}
     </Card>
   );

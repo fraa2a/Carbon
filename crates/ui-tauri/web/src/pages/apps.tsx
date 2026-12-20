@@ -8,7 +8,6 @@ import {
   ProgramIcon,
   Segments,
   matches,
-  usePages,
 } from "../components/common";
 import { Dialog } from "../components/ui/dialog";
 import { Switch } from "../components/ui/switch";
@@ -47,7 +46,6 @@ export function Apps({ s, actions }: ViewProps) {
     )
     .sort((a, b) => titleOf(a).localeCompare(titleOf(b)));
   const listed = found.filter(tabs[tab]);
-  const { shown, pager } = usePages(listed, 7, tab + query + windows);
   const opened = apps.find((app) => app.path === openPath);
   if (!s.apps) return <Loading>Looking at the apps on this PC</Loading>;
   return (
@@ -78,9 +76,9 @@ export function Apps({ s, actions }: ViewProps) {
           <span>Talks to</span>
           <span>Internet</span>
         </header>
-        {shown.length ? (
-          <ul>
-            {shown.map((app) => (
+        {listed.length ? (
+          <ul key={tab}>
+            {listed.map((app) => (
               <li key={app.path}>
                 <ProgramIcon src={programOf(app.path).icon} />
                 <div className="wording">
@@ -115,7 +113,6 @@ export function Apps({ s, actions }: ViewProps) {
             <Switch checked={windows} onCheckedChange={setWindows} />
             Show parts of Windows
           </label>
-          {pager}
         </footer>
       </div>
       <Dialog

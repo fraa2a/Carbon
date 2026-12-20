@@ -103,6 +103,12 @@ pub fn digest(path: &Path) -> anyhow::Result<String> {
     read_plain_hash(path, false, Instant::now())
 }
 
+/// Something else now sits where the file belongs, such as a newer version
+/// its maker installed. Trying again cannot help, and nothing was changed.
+#[derive(Debug, thiserror::Error)]
+#[error("another version is already in its place. Delete this old copy if you do not need it")]
+pub struct PlaceTaken;
+
 struct Staging(PathBuf);
 impl Drop for Staging {
     fn drop(&mut self) {
@@ -146,10 +152,9 @@ fn transfer(source: &Path, target: &Path, restoring: bool, expected: Option<&str
         Ok(()) => (),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
             // Complete the cleanup only for an identical, verified copy.
-            anyhow::ensure!(
-                read_plain_hash(target, !restoring, start)? == hash,
-                "Destination already exists with different contents"
-            );
+            if read_plain_hash(target, !restoring, start)? != hash {
+                bail!(PlaceTaken);
+            }
         }
         Err(e) => return Err(e).context("Cannot publish file"),
     }
@@ -201,7 +206,9 @@ mod tests {
         assert_ne!(std::fs::read(&stored).unwrap(), b"MZ program bytes");
 
         std::fs::write(&original, b"something new").unwrap();
-        assert!(restore(&stored, &original, None).is_err(), "must not overwrite");
+        let taken = restore(&stored, &original, None).context("context").unwrap_err();
+        assert!(taken.is::<PlaceTaken>(), "must not overwrite");
+        assert!(stored.exists());
         assert_eq!(std::fs::read(&original).unwrap(), b"something new");
 
         std::fs::remove_file(&original).unwrap();
