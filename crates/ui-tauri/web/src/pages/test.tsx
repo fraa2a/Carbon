@@ -2,13 +2,27 @@ import { useEffect, useState } from "react";
 import { Button } from "../components/ui/button";
 import { Dialog } from "../components/ui/dialog";
 import { Icon, type IconName } from "../icons";
-import { desktop, type TestReport } from "../bridge";
+import { desktop, type TestCheck, type TestReport } from "../bridge";
 
 type Result = "pass" | "fail" | "skip" | "run" | "idle";
 type Step = { icon: IconName; title: string; result: Result; note?: string };
 
 const check = (value: boolean | null): Result =>
   value === null ? "skip" : value ? "pass" : "fail";
+
+function iconForCheck(id: string): IconName {
+  if (id.startsWith("isolate") || id === "site_blocker") return "router";
+  if (id === "freeze") return "freeze";
+  if (id === "detection" || id === "file_watch") return "search";
+  if (id === "bait_integrity" || id === "multiuser") return "decoy";
+  return "antivirus";
+}
+
+function outcomeToResult(outcome: TestCheck["outcome"]): Result {
+  if (outcome === "passed") return "pass";
+  if (outcome === "failed") return "fail";
+  return "skip";
+}
 
 function stepsOf(report: TestReport | null, idle: Result): Step[] {
   const step = (icon: IconName, title: string, seen?: [Result, string?]) => ({
@@ -18,6 +32,14 @@ function stepsOf(report: TestReport | null, idle: Result): Step[] {
     note: seen?.[1],
   });
   const r = report;
+  if (r && r.checks && r.checks.length > 0) {
+    return r.checks.map((c) => ({
+      icon: iconForCheck(c.id),
+      title: c.label,
+      result: outcomeToResult(c.outcome),
+      note: c.detail ?? undefined,
+    }));
+  }
   return [
     step(
       "bug",
@@ -40,17 +62,6 @@ function stepsOf(report: TestReport | null, idle: Result): Step[] {
       "The site blocker refuses a harmful site",
       r ? [check(r.site_blocked)] : undefined,
     ),
-    ...(r && r.quarantine_verified !== undefined
-      ? [
-          step("antivirus", "Quarantine and restore integrity", [
-            check(
-              r.quarantine_verified === null || r.restore_verified === null
-                ? null
-                : Boolean(r.quarantine_verified && r.restore_verified),
-            ),
-          ]),
-        ]
-      : []),
   ];
 }
 
@@ -63,6 +74,15 @@ const words: Record<Result, string> = {
 };
 
 function verdict(report: TestReport) {
+  if (!report.bait) return "The test could not start";
+  if (report.caught_in_ms === null) return "The fake thief got away";
+  const hasLostEvents = (report.events_lost ?? 0) > 0;
+  if (report.checks && report.checks.length > 0) {
+    const anyFailed = report.checks.some((c) => c.outcome === "failed") || hasLostEvents;
+    const anySkipped = report.checks.some((c) => c.outcome === "skipped");
+    if (anyFailed) return "Caught, but not everything worked";
+    return anySkipped ? "Caught. Some checks could not run" : "Your protection works";
+  }
   const seen = [
     report.frozen,
     report.offline,
@@ -72,9 +92,7 @@ function verdict(report: TestReport) {
     ...(report.quarantine_verified !== undefined ? [report.quarantine_verified] : []),
     ...(report.restore_verified !== undefined ? [report.restore_verified] : []),
   ];
-  if (!report.bait) return "The test could not start";
-  if (report.caught_in_ms === null) return "The fake thief got away";
-  if (seen.includes(false)) return "Caught, but not everything worked";
+  if (seen.includes(false) || hasLostEvents) return "Caught, but not everything worked";
   return seen.includes(null)
     ? "Caught. Some checks could not run"
     : "Your protection works";
@@ -115,6 +133,19 @@ export function TestDialog({
       : running
         ? "Testing your protection"
         : "Test your protection";
+
+  const metricsLine = report
+    ? [
+        report.caught_in_ms !== null ? `Response: ${report.caught_in_ms} ms` : null,
+        report.latency?.event_to_freeze_ms != null
+          ? `Freeze: ${report.latency.event_to_freeze_ms} ms`
+          : null,
+        report.events_lost != null ? `Events lost: ${report.events_lost}` : null,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : "";
+
   return (
     <Dialog
       open={open}
@@ -154,6 +185,7 @@ export function TestDialog({
           </li>
         ))}
       </ol>
+      {metricsLine && <p className="note">{metricsLine}</p>}
       <p className="note">
         {error ||
           report?.problem ||

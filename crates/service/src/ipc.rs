@@ -159,6 +159,8 @@ fn weakens_protection(request: &Request) -> bool {
             | Request::SetBaitEnabled { enabled: false, .. }
             | Request::SetAllBaitsEnabled { enabled: false }
             | Request::ResolveCatch { action: CatchAction::Allow | CatchAction::UnfreezeOnce, .. }
+            | Request::TrustWithScope { .. }
+            | Request::SetShieldDnsMode { mode: carbon_proto::DnsMode::Compatible }
             | Request::SetAgentsEnabled { enabled: true }
             | Request::SetAgentEnabled { enabled: true, .. }
             | Request::SetAgentMode { mode: AgentMode::Permissive }

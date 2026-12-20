@@ -83,6 +83,8 @@ pub enum Request {
     SetShieldList { id: String, enabled: bool },
     /// Chooses how allowed sites are looked up, by resolver id.
     SetShieldResolver { id: String },
+    /// Sets NetShield's encrypted DNS fallback policy (Compatible, Balanced, Strict).
+    SetShieldDnsMode { mode: DnsMode },
     /// Unblocks a site and everything under it (`allowed: true`), or takes
     /// it off the user's list again.
     SetSiteAllowed { domain: String, allowed: bool },
@@ -101,6 +103,14 @@ pub enum Request {
         path: String,
         #[serde(default)]
         sha256: Option<String>,
+    },
+    /// Revokes every stored trust entry at once.
+    RevokeAllTrust,
+    /// Resolves a waiting catch by trusting it with an explicit scope
+    /// (temporary, category-only, or permanent version).
+    TrustWithScope {
+        id: u64,
+        scope: TrustScope,
     },
     /// The AI coding agents Carbon knows and what they may read.
     GetAgents,

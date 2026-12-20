@@ -30,7 +30,14 @@ jobs:
         run: rustup toolchain install 1.98.1 --profile minimal && rustup default 1.98.1
       - name: Build Windows installer
         shell: pwsh
-        run: ./installer/package.ps1
+        run: |
+          if ($env:CARBON_OFFICIAL_RELEASE -eq 'true') {
+            ./installer/package.ps1 -OfficialRelease
+          } else {
+            ./installer/package.ps1
+          }
+        env:
+          CARBON_OFFICIAL_RELEASE: ${{ vars.CARBON_OFFICIAL_RELEASE }}
       - name: Upload GitHub Release assets
         if: startsWith(github.ref, 'refs/tags/v')
         env:
@@ -38,7 +45,9 @@ jobs:
         shell: pwsh
         run: |
           $tag = '${{ github.ref_name }}'
-          $assets = Get-ChildItem -Path dist -File | Where-Object { $_.Name -like 'Carbon-Setup-*.exe*' } | Select-Object -ExpandProperty FullName
+          $assets = Get-ChildItem -Path dist -File | Where-Object {
+            $_.Name -like 'Carbon-Setup-*.exe*' -or $_.Name -eq 'Carbon-Update-Manifest.json'
+          } | Select-Object -ExpandProperty FullName
           if (-not $assets) { throw 'No installer assets found in dist/' }
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {

@@ -199,12 +199,13 @@ impl Shared {
                         }
                     }
                 }
+                let etw_active = crate::modules::guard::watch::query_session_stats().active;
                 coverage = BaitCoverage {
                     configured,
                     created: index_report.total_input,
                     verified,
                     indexed: index_report.indexed,
-                    monitored: index_report.indexed,
+                    monitored: if etw_active { index_report.indexed } else { 0 },
                     changed,
                     unavailable,
                     checked_at: Some(now),

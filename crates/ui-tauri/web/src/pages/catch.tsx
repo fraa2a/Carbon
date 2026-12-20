@@ -38,6 +38,14 @@ export function CatchFacts({ entry }: { entry: Entry }) {
         ["Started by", entry.parent],
         ["Command", entry.cmdline && <code>{entry.cmdline}</code>],
         ["Fingerprint", entry.hash && <code>{entry.hash}</code>],
+        ["Data at risk", entry.explanation?.data_at_risk],
+        ["Recommended", entry.explanation?.recommended_next],
+        [
+          "Timeline",
+          entry.explanation?.timeline?.length
+            ? entry.explanation.timeline.join(" -> ")
+            : "",
+        ],
         ["Note", entry.note],
       ]}
     />

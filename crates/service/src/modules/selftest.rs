@@ -161,18 +161,22 @@ impl Shared {
         let mut checks = vec![
             TestCheck {
                 id: "file_watch".into(),
-                label: "File monitoring".into(),
-                outcome: if guard_running { CheckOutcome::Passed } else { CheckOutcome::Failed },
-                detail: Some(if guard_running {
-                    "ETW sensor active".into()
+                label: "File monitoring (ETW)".into(),
+                outcome: if guard_running && watch::query_session_stats().active {
+                    CheckOutcome::Passed
                 } else {
-                    "Guard module is not healthy".into()
+                    CheckOutcome::Failed
+                },
+                detail: Some(if guard_running && watch::query_session_stats().active {
+                    "ETW session active".into()
+                } else {
+                    "ETW session inactive or Guard degraded".into()
                 }),
                 duration_ms: None,
             },
             TestCheck {
                 id: "bait_integrity".into(),
-                label: "Bait integrity".into(),
+                label: "Bait file present and indexed".into(),
                 outcome: if bait_count > 0 && bait.path.is_file() {
                     CheckOutcome::Passed
                 } else {
@@ -196,10 +200,10 @@ impl Shared {
             bool_check("isolate_ipv4", "IPv4 isolation", report.offline, None),
             bool_check("isolate_ipv6", "IPv6 isolation", report.offline_ipv6, None),
             bool_check("isolate_udp", "UDP isolation", report.offline_udp, None),
-            bool_check("quarantine", "Quarantine", Some(quarantine_ok), quarantine_note.clone()),
-            bool_check("restore", "Lossless restore", Some(restore_ok), quarantine_note),
-            bool_check("trust_revoke", "Trust revocation", Some(trust_ok), None),
-            bool_check("multiuser", "Multi-user isolation", Some(multiuser_ok), None),
+            bool_check("quarantine", "Quarantine encryption (synthetic)", Some(quarantine_ok), quarantine_note.clone()),
+            bool_check("restore", "Lossless restore (synthetic)", Some(restore_ok), quarantine_note),
+            bool_check("trust_revoke", "Trust store revocation (synthetic)", Some(trust_ok), None),
+            bool_check("multiuser", "Multi-user path indexing (synthetic)", Some(multiuser_ok), None),
             bool_check("site_blocker", "Site blocker", site_blocked, None),
         ];
 

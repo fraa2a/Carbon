@@ -87,6 +87,46 @@ export function Sites({ s, actions }: ViewProps) {
           ))}
         </div>
       </Card>
+      <Card title="Encrypted DNS fallback policy">
+        <div className="choices" role="radiogroup" aria-label="DNS fallback mode">
+          {(
+            [
+              {
+                id: "compatible",
+                title: "Compatible",
+                blurb: "Prioritizes connectivity and falls back to network DNS quietly when encrypted DNS is blocked.",
+              },
+              {
+                id: "balanced",
+                title: "Balanced",
+                blurb: "Falls back to network DNS when encrypted DNS is unreachable and shows a visible warning.",
+              },
+              {
+                id: "strict",
+                title: "Strict",
+                blurb: "Requires encrypted DNS for all public lookups. Blocks fallback to unencrypted network DNS.",
+              },
+            ] as const
+          ).map((mode) => (
+            <label key={mode.id}>
+              <input
+                type="radio"
+                name="dns-mode"
+                checked={(shield.dns_mode ?? "balanced") === mode.id}
+                onChange={() =>
+                  void actions.send(
+                    "dns-mode",
+                    { type: "set_shield_dns_mode", mode: mode.id },
+                    `DNS mode set to ${mode.title}`,
+                  )
+                }
+              />
+              <strong>{mode.title}</strong>
+              <p>{mode.blurb}</p>
+            </label>
+          ))}
+        </div>
+      </Card>
     </>
   );
 }

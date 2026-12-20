@@ -338,4 +338,66 @@ mod tests {
         assert!(s.revoke_trust(path, None));
         assert!(s.trusted.is_empty());
     }
+
+    #[test]
+    fn wal_replays_interrupted_hold_after_simulated_crash() {
+        let dir = std::env::temp_dir().join(format!("carbon-wal-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store_file = dir.join("catches.json");
+
+        // Append WAL entry without calling CatchStore::save (simulating crash before commit).
+        CatchStore::append_hold_wal(
+            &store_file,
+            &HoldWalEntry {
+                id: 42,
+                pid: 9999,
+                started: 123456,
+                path: r"C:\Temp\stealer.exe".into(),
+                bait: "MetaMask".into(),
+                file: r"C:\Users\x\wallet".into(),
+                at: 1700000000,
+                windows_host: false,
+                shared_runtime: false,
+                test: false,
+            },
+        )
+        .unwrap();
+
+        let recovered = CatchStore::load(&store_file).unwrap();
+        assert_eq!(recovered.records.len(), 1);
+        assert_eq!(recovered.records[0].info.id, 42);
+        assert!(recovered.records[0].suspension_pending);
+        assert_eq!(recovered.next_id, 43);
+
+        // Saving compacts and removes the WAL.
+        recovered.save(&store_file).unwrap();
+        assert!(!wal_path(&store_file).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn contextual_trust_rejects_expiry_signature_regression_and_wrong_category() {
+        let path = Path::new(r"C:\Apps\Tool.exe");
+        let mut s = CatchStore::default();
+        s.trusted.push(Trusted {
+            path: path.to_path_buf(),
+            sha256: Some("aa".into()),
+            added_at: 100,
+            scope: TrustScope::Temporary { expires_at: 500 },
+            expires_at: Some(500),
+            signed: Some(true),
+            motw: Some(false),
+        });
+        assert!(s.is_trusted_contextual(path, Some("aa"), Some(true), Some(false), None, 400));
+        // Expired
+        assert!(!s.is_trusted_contextual(path, Some("aa"), Some(true), Some(false), None, 600));
+        // Signature regressed
+        assert!(!s.is_trusted_contextual(path, Some("aa"), Some(false), Some(false), None, 400));
+        // MOTW appeared
+        assert!(!s.is_trusted_contextual(path, Some("aa"), Some(true), Some(true), None, 400));
+
+        assert_eq!(s.revoke_all_trust(), 1);
+        assert!(s.trusted.is_empty());
+    }
 }

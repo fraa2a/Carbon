@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use carbon_proto::ModuleState;
+use serde::{Deserialize, Serialize};
 
 use super::guard::quarantine;
 use super::{Module, ModuleContext};
@@ -19,7 +20,7 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(30);
 const SLEEP_GAP_SECS: u64 = 15;
 const MAX_OUTAGES: usize = 64;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutageRecord {
     pub detected_at: u64,
     pub duration_secs: u64,
@@ -50,6 +51,7 @@ impl Module for Integrity {
     fn start(&self, context: ModuleContext) -> anyhow::Result<()> {
         let baselines = capture_binary_baselines();
         *self.shared.baselines.lock().expect("integrity lock") = baselines;
+        *self.shared.outages.lock().expect("integrity lock") = load_outages(&outages_path());
         *self.shared.health.lock().expect("integrity lock") = Some(ModuleState::Running);
 
         let shared = self.shared.clone();
@@ -131,11 +133,38 @@ impl Module for Integrity {
 
 impl Shared {
     fn record_outage(&self, record: OutageRecord) {
-        let mut guard = self.outages.lock().expect("integrity lock");
-        if guard.len() >= MAX_OUTAGES {
-            guard.pop_front();
+        let snapshot = {
+            let mut guard = self.outages.lock().expect("integrity lock");
+            if guard.len() >= MAX_OUTAGES {
+                guard.pop_front();
+            }
+            guard.push_back(record);
+            guard.clone()
+        };
+        save_outages(&outages_path(), &snapshot);
+    }
+}
+
+fn outages_path() -> PathBuf {
+    logging::data_dir().join("outages.json")
+}
+
+fn load_outages(path: &Path) -> VecDeque<OutageRecord> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_outages(path: &Path, outages: &VecDeque<OutageRecord>) {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(bytes) = serde_json::to_vec_pretty(outages) {
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, bytes).is_ok() {
+            let _ = std::fs::rename(&tmp, path);
         }
-        guard.push_back(record);
     }
 }
 
@@ -159,6 +188,17 @@ fn capture_binary_baselines() -> Vec<(PathBuf, String)> {
 fn verify_baselines(baselines: &[(PathBuf, String)], data_dir: &Path) -> Option<String> {
     if !data_dir.is_dir() {
         return Some(format!("Carbon data directory is missing ({})", data_dir.display()));
+    }
+    for cfg in ["catches.json", "baits.json", "shield.json"] {
+        let p = data_dir.join(cfg);
+        if p.exists()
+            && std::fs::read_to_string(&p)
+                .ok()
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                .is_none()
+        {
+            return Some(format!("Carbon configuration file `{cfg}` is unreadable or corrupted."));
+        }
     }
     for (path, expected_sha) in baselines {
         match quarantine::digest(path) {

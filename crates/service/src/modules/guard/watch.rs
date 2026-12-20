@@ -20,6 +20,7 @@ use windows::Win32::System::Diagnostics::Etw::{
 use windows::core::HSTRING;
 
 use crate::modules::baits::index::{BaitHit, BaitIndex};
+use crate::modules::guard::correlation::{self, SignalCategory};
 
 const KERNEL_FILE: &str = "edd08927-9cc4-4e65-b970-c2560fb5c289";
 /// KERNEL_FILE_KEYWORD_CREATE: file opens and creations.
@@ -44,6 +45,17 @@ pub struct Touch {
     /// It wrote, truncated, deleted or renamed the file, or opened it to.
     pub is_write_or_delete: bool,
     /// Monotonic timestamp when the ETW callback received the event.
+    pub received_at: std::time::Instant,
+}
+
+/// A process accessed a sensitive non-bait path (browser sessions, wallets,
+/// password managers, developer secrets, staging archives, persistence).
+#[derive(Debug)]
+pub struct BehaviorTouch {
+    pub pid: u32,
+    pub category: SignalCategory,
+    pub path: String,
+    pub is_write_or_delete: bool,
     pub received_at: std::time::Instant,
 }
 
@@ -148,6 +160,7 @@ pub fn query_session_stats() -> EtwSessionStats {
 pub fn start(
     index: Arc<BaitIndex>,
     sink: impl Fn(Touch) + Send + Sync + 'static,
+    behavior_sink: Option<Arc<dyn Fn(BehaviorTouch) + Send + Sync>>,
     show: Option<String>,
 ) -> anyhow::Result<UserTrace> {
     let own_pid = std::process::id();
@@ -178,12 +191,13 @@ pub fn start(
                     EVENTS_UNREADABLE.fetch_add(1, Ordering::Relaxed);
                     return;
                 };
+                let lower = name.to_lowercase();
                 if let Some(text) = &show
-                    && name.to_lowercase().contains(text.as_str())
+                    && lower.contains(text.as_str())
                 {
                     println!("event {id} pid {pid}: {name}");
                 }
-                let hit = index.lookup(&name.to_lowercase()).filter(|_| pid != own_pid);
+                let hit = index.lookup(&lower).filter(|_| pid != own_pid);
                 let changes = parser.try_parse::<u32>("CreateOptions").is_ok_and(create_changes);
                 if let Ok(object) = object {
                     open_baits.opened(object, hit.clone(), changes);
@@ -192,6 +206,17 @@ pub fn start(
                     sink(Touch {
                         pid,
                         hit,
+                        is_write_or_delete: changes,
+                        received_at: std::time::Instant::now(),
+                    });
+                } else if pid != own_pid
+                    && let Some(bsink) = &behavior_sink
+                    && let Some(category) = correlation::classify_sensitive_path(&lower, changes)
+                {
+                    bsink(BehaviorTouch {
+                        pid,
+                        category,
+                        path: name,
                         is_write_or_delete: changes,
                         received_at: std::time::Instant::now(),
                     });

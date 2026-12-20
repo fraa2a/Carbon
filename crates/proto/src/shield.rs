@@ -34,6 +34,9 @@ pub struct ShieldInfo {
     /// Sites the user blocked, with everything under them.
     #[serde(default)]
     pub blocked: Vec<String>,
+    /// Active encrypted DNS fallback policy.
+    #[serde(default)]
+    pub dns_mode: DnsMode,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

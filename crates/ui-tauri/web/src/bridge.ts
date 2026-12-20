@@ -17,6 +17,16 @@ export type Bait = {
   warning: string;
 };
 export type Fate = "waiting" | "quarantined" | "closed" | "trusted" | "allowed";
+export type IncidentExplanation = {
+  what_happened: string;
+  program: string;
+  data_at_risk: string;
+  actions_taken: string;
+  recommended_next: string;
+  observed_facts?: string[];
+  deductions?: string[];
+  timeline?: string[];
+};
 export type Entry = {
   id: number;
   at: number;
@@ -34,7 +44,11 @@ export type Entry = {
   signed: boolean | null;
   downloaded: boolean;
   shared: boolean;
+  isolation?: string;
+  risk_level?: string;
+  explanation?: IncidentExplanation | null;
 };
+export type DnsMode = "compatible" | "balanced" | "strict";
 export type Shield = {
   on: boolean;
   state: string;
@@ -56,6 +70,7 @@ export type Shield = {
     blurb: string;
     chosen: boolean;
   }>;
+  dns_mode?: DnsMode;
 };
 export type AppRow = {
   path: string;
@@ -160,6 +175,8 @@ export type Request =
     }
   | { type: "set_agent_mode"; mode: "strict" | "permissive" }
   | { type: "replant_bait" | "set_shield_resolver"; id: string }
+  | { type: "set_shield_dns_mode"; mode: DnsMode }
+  | { type: "revoke_all_trust" }
   | { type: "resolve_catch"; id: number; action: CatchAction }
   | { type: "forget_catch" | "delete_quarantined"; id: number }
   | { type: "set_app_blocked"; path: string; blocked: boolean }
