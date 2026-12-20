@@ -37,63 +37,39 @@ All protection logic lives in `carbon-svc.exe`. The desktop UI only renders stat
 
 ## Installation
 
-### From a release package (recommended)
+### Option 1: Windows Installer (recommended)
 
-1. Download the latest `Carbon-<version>-windows-x64-*.zip` and its `.zip.sha256` file from GitHub Releases.
-2. Verify the archive checksum:
-   ```powershell
-   Get-FileHash -Algorithm SHA256 .\Carbon-*.zip
-   Get-Content .\Carbon-*.zip.sha256
-   ```
-3. Unpack the zip and run from an **elevated PowerShell** window inside the unpacked folder:
-   ```powershell
-   .\install.ps1
-   ```
-4. Open **Carbon** from the Start menu.
+Download `Carbon-Setup-<version>-x64.exe` from [GitHub Releases](https://github.com/fraa2a/Carbon/releases/latest) and double-click it. No PowerShell scripts are included or required.
 
-`install.ps1` verifies every file's SHA-256 against `manifest.json`, locks `%ProgramData%\Carbon` to `SYSTEM` and Administrators, swaps `%ProgramFiles%\Carbon` atomically with rollback on failure, and registers/starts the `Carbon` Windows service.
+The installer prompts for administrator rights (UAC), locks `%ProgramData%\Carbon` to `SYSTEM` and Administrators, registers and starts the `Carbon` Windows service, creates a Start menu shortcut, and adds **Carbon** to **Windows Settings -> Apps -> Installed apps**.
 
-### Build a local package from source
+### Option 2: PowerShell one-liner
+
+```powershell
+irm https://raw.githubusercontent.com/fraa2a/Carbon/main/install.ps1 | iex
+```
+
+This fetches the latest `Carbon-Setup-*-x64.exe` and its `.sha256` checksum from GitHub Releases, verifies the SHA-256 strictly, launches the standard installer, and deletes temporary files when done.
+
+### Build the installer from source
+
+Install [NSIS](https://nsis.sourceforge.io/), then run:
 
 ```powershell
 .\installer\package.ps1
 ```
 
-This builds the React frontend (`npm ci --ignore-scripts && npm run build`), builds the release Rust workspace (`cargo build --locked --release --workspace`), generates `manifest.json` with SHA-256 hashes for every file, and writes `dist\Carbon-<version>-windows-x64-test-<sha>.zip` plus `.sha256`.
-
-Pass `-RequireSigned` to enforce valid Authenticode signatures on every `.exe` and `.ps1` file before packaging.
+This builds the React frontend, builds the release Rust workspace, and outputs `dist\Carbon-Setup-<version>-x64.exe` plus `.sha256`. Pass `-RequireSigned` to enforce valid Authenticode signatures before packaging.
 
 ## Updating
 
-Use `installer\update.ps1` (also copied to `%ProgramFiles%\Carbon\update.ps1` after install):
-
-```powershell
-# Check if a newer release exists (no admin rights required)
-& "$env:ProgramFiles\Carbon\update.ps1" -CheckOnly
-
-# Download, verify SHA-256 + manifest, and atomically install the latest release (admin)
-& "$env:ProgramFiles\Carbon\update.ps1"
-
-# Install from a local release zip (admin)
-& "$env:ProgramFiles\Carbon\update.ps1" -ZipPath .\Carbon-0.2.0-windows-x64-test-abcd1234.zip
-
-# Require valid Authenticode signatures on downloaded binaries and scripts
-& "$env:ProgramFiles\Carbon\update.ps1" -RequireSigned
-```
-
-`update.ps1` refuses to install if the archive checksum or `manifest.json` verification fails, detects symlink/reparse-point attacks, and delegates the actual swap to `install.ps1` so upgrades stay atomic and roll back automatically if service startup fails.
+Run the latest `Carbon-Setup-<version>-x64.exe` (or re-run the PowerShell one-liner above). The installer stops the running app and service, replaces both `carbon.exe` and `carbon-svc.exe` together, keeps your `%ProgramData%\Carbon` settings and quarantine intact, and restarts protection.
 
 ## Uninstalling
 
-Open **Windows Settings -> Apps -> Installed apps**, search for **Carbon**, and click **Uninstall** (it will prompt for UAC).
+Open **Windows Settings -> Apps -> Installed apps**, search for **Carbon**, and click **Uninstall**.
 
-You can also run it directly from an **elevated PowerShell** window:
-
-```powershell
-& "$env:ProgramFiles\Carbon\uninstall.ps1"
-```
-
-Uninstall stops and removes the service, lifts all Carbon WFP firewall blocks, restores original DNS settings, removes planted unchanged baits, and deletes the program binaries. Settings, logs, and quarantined files are intentionally kept in `%ProgramData%\Carbon`.
+The native `Uninstall.exe` stops and removes the service, lifts all Carbon WFP firewall blocks, restores original DNS settings, removes planted unchanged baits, and deletes the program binaries. Settings, logs, and quarantined files remain in `%ProgramData%\Carbon`.
 
 ## Development and Testing
 
