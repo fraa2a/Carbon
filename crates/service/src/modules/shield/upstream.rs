@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
+use carbon_proto::DnsMode;
 use tokio::net::UdpSocket;
 
 use super::adapters;
@@ -56,6 +57,7 @@ const SERVERS_TTL: Duration = Duration::from_secs(30);
 pub struct Upstream {
     client: reqwest::Client,
     chosen: Mutex<&'static ResolverSpec>,
+    mode: Mutex<DnsMode>,
     /// The last encrypted lookup failed, so lookups go to the network's
     /// servers until one succeeds again (e.g. behind a hotel login page).
     falling_back: AtomicBool,
@@ -74,10 +76,19 @@ impl Upstream {
         Ok(Upstream {
             client,
             chosen: Mutex::new(chosen),
+            mode: Mutex::new(DnsMode::Balanced),
             falling_back: AtomicBool::new(false),
             network: Mutex::new(None),
             suffixes: Mutex::new(None),
         })
+    }
+
+    pub fn set_mode(&self, mode: DnsMode) {
+        *self.mode.lock().expect("upstream lock") = mode;
+    }
+
+    pub fn mode(&self) -> DnsMode {
+        *self.mode.lock().expect("upstream lock")
     }
 
     pub fn choose(&self, spec: &'static ResolverSpec) {
@@ -111,7 +122,12 @@ impl Upstream {
                 Err(e) => tracing::debug!(url, "encrypted DNS failed: {e:#}"),
             }
         }
-        if !self.falling_back.swap(true, Ordering::Relaxed) {
+        let mode = self.mode();
+        if mode == DnsMode::Strict {
+            self.falling_back.store(true, Ordering::Relaxed);
+            bail!("encrypted DNS cannot be reached and Strict DNS mode blocks unencrypted fallback");
+        }
+        if mode == DnsMode::Balanced && !self.falling_back.swap(true, Ordering::Relaxed) {
             tracing::warn!(resolver = spec.id, "encrypted DNS cannot be reached, using the network's servers");
         }
         self.ask_network(query).await

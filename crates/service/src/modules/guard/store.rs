@@ -231,6 +231,7 @@ impl CatchStore {
     }
 
     /// Revokes every stored trust entry at once.
+    #[allow(dead_code)]
     pub fn revoke_all_trust(&mut self) -> usize {
         let n = self.trusted.len();
         self.trusted.clear();

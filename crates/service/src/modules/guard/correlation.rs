@@ -17,6 +17,7 @@ use crate::system::process::ProcessRef;
 const MAX_CONTEXTS: usize = 1024;
 const CONTEXT_TTL: Duration = Duration::from_secs(15 * 60);
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SignalCategory {
     BaitAccess,
@@ -139,6 +140,7 @@ impl CorrelationEngine {
         evaluate_context(ctx)
     }
 
+    #[allow(dead_code)]
     pub fn evaluate(&self, process: ProcessRef) -> RiskLevel {
         let map = self.contexts.lock().expect("correlation lock");
         map.get(&process).map(evaluate_context).unwrap_or(RiskLevel::Normal)
