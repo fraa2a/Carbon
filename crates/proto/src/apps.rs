@@ -26,4 +26,7 @@ pub struct AppInfo {
     /// Set when its rule could not be applied.
     #[serde(default)]
     pub note: Option<String>,
+    /// UDP ports it has open.
+    #[serde(default)]
+    pub udp_ports: u32,
 }

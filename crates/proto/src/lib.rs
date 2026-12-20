@@ -10,6 +10,7 @@
 //! - client to service: [`ClientMessage`], e.g. `{"id":1,"request":{"type":"get_status"}}`
 //! - service to client: [`ServerMessage`], either a reply to a request id or an event.
 
+mod agents;
 mod apps;
 mod baits;
 mod catches;
@@ -19,12 +20,13 @@ pub mod io;
 mod shield;
 mod status;
 
+pub use agents::{AgentBypassEvent, AgentInfo, AgentMode, AgentsInfo};
 pub use apps::AppInfo;
 pub use baits::{BaitCategory, BaitInfo, Placement, PlacementState};
-pub use catches::{CatchAction, CatchInfo, CatchState};
+pub use catches::{CatchAction, CatchInfo, CatchState, TrustedInfo};
 pub use shield::{BlockedSite, ShieldInfo, ShieldList, ShieldResolver, ShieldState};
 pub use framing::{FrameError, MAX_FRAME_BYTES, decode_frame, encode_frame};
-pub use status::{ModuleHealth, ModuleState, Protection, ServiceStatus};
+pub use status::{AvStatus, ModuleHealth, ModuleState, Protection, ServiceStatus};
 
 use serde::{Deserialize, Serialize};
 
@@ -32,7 +34,7 @@ use serde::{Deserialize, Serialize};
 pub const PIPE_NAME: &str = r"\\.\pipe\carbon";
 
 /// Bumped whenever a change would break an older front end.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// A request from a front end, tagged with an id the reply will carry back.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -71,6 +73,22 @@ pub enum Request {
     ListApps,
     /// Cuts a program off the internet (`blocked: true`) or gives it back.
     SetAppBlocked { path: String, blocked: bool },
+    /// Programs the user let run.
+    ListTrusted,
+    /// Stops trusting a program. Without `sha256`, every version of the file
+    /// at `path` loses trust.
+    RevokeTrust {
+        path: String,
+        #[serde(default)]
+        sha256: Option<String>,
+    },
+    /// The AI coding agents Carbon knows and what they may read.
+    GetAgents,
+    SetAgentsEnabled { enabled: bool },
+    SetAgentEnabled { id: String, enabled: bool },
+    SetAgentMode { mode: AgentMode },
+    /// Checks that opening a bait is still detected, harming nothing.
+    RunSafeTest,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -102,6 +120,9 @@ pub enum Response {
     Catches { catches: Vec<CatchInfo> },
     Shield { shield: ShieldInfo },
     Apps { apps: Vec<AppInfo> },
+    Trusted { trusted: Vec<TrustedInfo> },
+    Agents { agents: AgentsInfo },
+    SafeTest { triggered: bool, detail: String },
 }
 
 /// Pushed by the service without being asked, to every connected front end.
@@ -122,6 +143,10 @@ pub enum Event {
     /// Sent when the programs using the network change, at most every few
     /// seconds, and after every rule change.
     AppsChanged { apps: Vec<AppInfo> },
+    /// Sent when a program gains or loses the user's trust.
+    TrustedChanged { trusted: Vec<TrustedInfo> },
+    /// Sent after every agent setting change and every recorded bypass.
+    AgentsChanged { agents: AgentsInfo },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

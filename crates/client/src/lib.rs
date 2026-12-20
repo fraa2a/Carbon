@@ -10,10 +10,10 @@ mod connection;
 use std::sync::Arc;
 
 pub use carbon_proto::{
-    AppInfo,
+    AgentBypassEvent, AgentInfo, AgentMode, AgentsInfo, AppInfo, AvStatus,
     BaitCategory, BaitInfo, BlockedSite, CatchAction, CatchInfo, CatchState, ModuleHealth, ModuleState, Placement,
     PlacementState, Protection, ProtoError, Request, Response, ServiceStatus, ShieldInfo, ShieldList, ShieldResolver,
-    ShieldState,
+    ShieldState, TrustedInfo,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -36,6 +36,10 @@ pub struct AppState {
     pub shield: Option<ShieldInfo>,
     /// Programs using the network; `None` until the service answered.
     pub apps: Option<Vec<AppInfo>>,
+    /// Programs the user trusts. Same rule as `status`.
+    pub trusted: Option<Vec<TrustedInfo>>,
+    /// Coding agent settings; `None` until the service answered.
+    pub agents: Option<AgentsInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -8,6 +8,17 @@ pub struct ServiceStatus {
     pub started_at: u64,
     pub protection: Protection,
     pub modules: Vec<ModuleHealth>,
+    /// The antivirus on this PC; `None` until the service has looked.
+    #[serde(default)]
+    pub av_status: Option<AvStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AvStatus {
+    pub present: bool,
+    pub name: String,
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 /// The one word the UI shows in its title bar.

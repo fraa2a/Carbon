@@ -62,6 +62,7 @@ impl StatusHub {
             started_at: self.inner.started_at,
             protection: Protection::from_modules(&modules),
             modules,
+            av_status: None,
         }
     }
 

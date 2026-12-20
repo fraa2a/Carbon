@@ -2,8 +2,8 @@
 //!
 //! On a catch it freezes the program at once, cuts it off the internet, saves
 //! the catch and tells every front end. Nothing is deleted on its own: the
-//! user then removes the program (closed, its file put in quarantine) or lets
-//! it run (unfrozen, trusted, file put back). Both can be undone by the other.
+//! user then removes the program (closed, its file put in quarantine), only
+//! closes it, lets it run once, or trusts it (unfrozen, file put back).
 
 mod quarantine;
 mod store;
@@ -124,6 +124,16 @@ impl Module for Guard {
                     .await
                     .unwrap_or_else(|e| Outcome::Error(ProtoError::Internal(e.to_string())))
             }),
+            Request::ListTrusted => Box::pin(async move {
+                let state = shared.state.lock().expect("guard lock");
+                let trusted = state.as_ref().map(|s| s.store.trusted_infos()).unwrap_or_default();
+                Outcome::Ok(Response::Trusted { trusted })
+            }),
+            Request::RevokeTrust { path, sha256 } => Box::pin(async move {
+                tokio::task::spawn_blocking(move || shared.revoke(&path, sha256.as_deref()))
+                    .await
+                    .unwrap_or_else(|e| Outcome::Error(ProtoError::Internal(e.to_string())))
+            }),
             _ => return None,
         };
         Some(reply)
@@ -147,12 +157,12 @@ impl Shared {
         let path = process::image_path(touch.pid);
         let sha256 = path.as_deref().and_then(file_sha256);
         let trusted = path.as_deref().is_some_and(|p| state.store.is_trusted(p, sha256.as_deref()));
-        let windows_host = match state.rules.judge(touch.pid, path.as_deref(), trusted) {
+        let (windows_host, shared_runtime) = match state.rules.judge(touch.pid, path.as_deref(), trusted) {
             Verdict::Ignore(reason) => {
                 tracing::info!(pid = touch.pid, path = ?path, bait = touch.hit.bait_id, "bait opened, ignored: {reason}");
                 return;
             }
-            Verdict::Act { windows_host } => windows_host,
+            Verdict::Act { windows_host, shared_runtime } => (windows_host, shared_runtime),
         };
 
         // Freeze first: every millisecond counts against a stealer.
@@ -169,7 +179,10 @@ impl Shared {
             }
         };
         let mut filter_ids = Vec::new();
-        if let (Some(path), false) = (&path, windows_host) {
+        if shared_runtime {
+            tracing::warn!(pid = touch.pid, path = ?path, "a shared runtime opened a bait: it is frozen, but its file is never cut off or quarantined");
+        }
+        if let (Some(path), false) = (&path, windows_host || shared_runtime) {
             match firewall::block(path, "Carbon: caught program") {
                 Ok(ids) => filter_ids = ids,
                 Err(e) => notes.push(format!("Carbon could not cut its internet: {e:#}.")),
@@ -195,10 +208,16 @@ impl Shared {
             frozen,
             offline: !filter_ids.is_empty(),
             note: (!notes.is_empty()).then(|| notes.join(" ")),
+            parent_process: None,
+            cmdline: None,
+            sha256: sha256.clone(),
+            signed: None,
+            motw: None,
+            is_shared_runtime: shared_runtime,
         };
         tracing::warn!(catch = id, pid = touch.pid, path = ?path, bait = touch.hit.bait_id, frozen, "caught a program opening a bait");
         state.caught.insert(process, id);
-        state.store.records.push(Record { info, started: process.started, windows_host, filter_ids, quarantined: None, sha256 });
+        state.store.records.push(Record { info, started: process.started, windows_host, shared_runtime, filter_ids, quarantined: None, sha256 });
         state.publish();
         let status = state.context.status.clone();
         drop(guard);
@@ -213,22 +232,34 @@ impl Shared {
         let Some(record) = state.store.find_mut(id) else {
             return Outcome::Error(ProtoError::NotFound(format!("no catch with id {id}")));
         };
+        if action == CatchAction::UnfreezeOnce && record.info.state != CatchState::Waiting {
+            return Outcome::Error(ProtoError::Invalid("This catch was already decided.".into()));
+        }
+        let mut trust_changed = false;
         let result = match action {
             CatchAction::Remove => remove(record),
             CatchAction::Allow => allow(record),
+            CatchAction::Kill => kill(record),
+            CatchAction::UnfreezeOnce => unfreeze_once(record),
         };
         if let Err(e) = &result {
             tracing::error!(catch = id, "{action:?} failed: {e:#}");
             record.info.note = Some(format!("{e:#}."));
         } else if action == CatchAction::Allow && !record.info.path.is_empty() {
             let path = record.info.path.clone();
-            let trusted = Trusted { path: PathBuf::from(&path), sha256: record.sha256.clone() };
-            if !state.store.is_trusted(&trusted.path, trusted.sha256.as_deref()) {
+            let trusted = Trusted { path: PathBuf::from(&path), sha256: record.sha256.clone(), added_at: unix_now() };
+            if trusted.sha256.is_none() {
+                record.info.note = Some("Carbon could not read its file, so it is not trusted from now on.".into());
+            } else if !state.store.is_trusted(&trusted.path, trusted.sha256.as_deref()) {
                 state.store.trusted.push(trusted);
+                trust_changed = true;
             }
             lift_earlier_blocks(&mut state.store.records, &path);
         }
         state.publish();
+        if trust_changed {
+            state.publish_trusted();
+        }
         let outcome = match result {
             Ok(()) => Outcome::Ok(Response::Catches { catches: state.store.infos() }),
             Err(e) => Outcome::Error(ProtoError::Internal(format!("{e:#}"))),
@@ -237,6 +268,28 @@ impl Shared {
         drop(guard);
         status.publish_if_changed();
         outcome
+    }
+
+    fn revoke(&self, path: &str, sha256: Option<&str>) -> Outcome {
+        let mut guard = self.state.lock().expect("guard lock");
+        let Some(state) = guard.as_mut() else {
+            return Outcome::Error(ProtoError::Internal("the guard is not running".into()));
+        };
+        if !state.store.revoke_trust(Path::new(path), sha256) {
+            return Outcome::Error(ProtoError::NotFound(format!("`{path}` is not trusted")));
+        }
+        // A run that was let through is watched again.
+        let store = &state.store;
+        state.caught.retain(|_, id| {
+            !store.records.iter().any(|r| {
+                r.info.id == *id && r.info.state == CatchState::Allowed && r.info.path.eq_ignore_ascii_case(path)
+            })
+        });
+        if let Err(e) = state.store.save(&store_path()) {
+            return Outcome::Error(ProtoError::Internal(format!("cannot save the change: {e:#}")));
+        }
+        state.publish_trusted();
+        Outcome::Ok(Response::Trusted { trusted: state.store.trusted_infos() })
     }
 }
 
@@ -250,34 +303,70 @@ impl State {
         }
         let _ = self.context.events.send(Event::CatchesChanged { catches: self.store.infos() });
     }
+
+    fn publish_trusted(&self) {
+        let _ = self.context.events.send(Event::TrustedChanged { trusted: self.store.trusted_infos() });
+    }
 }
 
-/// Closes the program and moves its file to quarantine. Windows' own
-/// programs are only closed: Windows needs their file.
-fn remove(record: &mut Record) -> anyhow::Result<()> {
-    if record.info.state == CatchState::Removed {
-        return Ok(());
-    }
+/// Closes the program, if this run of it is still there.
+fn close(record: &mut Record) -> anyhow::Result<()> {
     let process = ProcessRef { pid: record.info.pid, started: record.started };
     process::kill(process).context("Carbon could not close it")?;
     record.info.frozen = false;
-    if !record.windows_host && !record.info.path.is_empty() {
+    Ok(())
+}
+
+/// Closes the program and moves its file to quarantine. Windows' own programs
+/// and shared runtimes are only closed: others need their file.
+fn remove(record: &mut Record) -> anyhow::Result<()> {
+    if record.quarantined.is_some() {
+        return Ok(());
+    }
+    close(record)?;
+    let keep_file = record.windows_host || record.shared_runtime;
+    if !keep_file && !record.info.path.is_empty() {
         let stored = quarantine::put_away(Path::new(&record.info.path), &quarantine_dir(), &record.info.id.to_string())
             .context("It is closed, but its file could not be moved to quarantine")?;
         record.quarantined = Some(stored);
     }
     record.info.state = CatchState::Removed;
-    record.info.note = None;
+    record.info.note = keep_file.then(|| "Closed. Its file stays, because other programs need it.".into());
     Ok(())
 }
 
-/// Puts the file back if it was removed, gives the internet back and
-/// unfreezes the program.
+/// Closes the program and leaves its file alone. Its firewall block stays.
+fn kill(record: &mut Record) -> anyhow::Result<()> {
+    close(record)?;
+    if record.quarantined.is_none() {
+        record.info.state = CatchState::Removed;
+        record.info.note = Some("Closed without quarantine.".into());
+    }
+    Ok(())
+}
+
+/// Puts the file back if it was removed, then lets the program run.
 fn allow(record: &mut Record) -> anyhow::Result<()> {
     if let Some(stored) = &record.quarantined {
         quarantine::restore(stored, Path::new(&record.info.path)).context("Its file could not be put back")?;
         record.quarantined = None;
     }
+    release(record)?;
+    record.info.state = CatchState::Allowed;
+    record.info.note = None;
+    Ok(())
+}
+
+/// Lets this run go on without trusting the program.
+fn unfreeze_once(record: &mut Record) -> anyhow::Result<()> {
+    release(record)?;
+    record.info.state = CatchState::Allowed;
+    record.info.note = Some("Allowed once (not trusted)".into());
+    Ok(())
+}
+
+/// Gives the internet back and unfreezes the program.
+fn release(record: &mut Record) -> anyhow::Result<()> {
     firewall::unblock(&record.filter_ids).context("Its internet could not be given back")?;
     record.filter_ids.clear();
     record.info.offline = false;
@@ -286,8 +375,6 @@ fn allow(record: &mut Record) -> anyhow::Result<()> {
         process::resume(process).context("It could not be unfrozen")?;
         record.info.frozen = false;
     }
-    record.info.state = CatchState::Allowed;
-    record.info.note = None;
     Ok(())
 }
 
