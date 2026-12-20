@@ -327,7 +327,15 @@ fn verify_trust_revocation() -> bool {
     let mut store = CatchStore::default();
     let path = PathBuf::from(r"C:\Synthetic\CarbonCheck\tool.exe");
     let sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string();
-    store.trusted.push(Trusted { path: path.clone(), sha256: Some(sha.clone()), added_at: unix_now() });
+    store.trusted.push(Trusted {
+        path: path.clone(),
+        sha256: Some(sha.clone()),
+        added_at: unix_now(),
+        scope: carbon_proto::TrustScope::PermanentVersion,
+        expires_at: None,
+        signed: None,
+        motw: None,
+    });
     let trusted_before = store.is_trusted(&path, Some(&sha));
     let wrong_hash_rejected = !store.is_trusted(&path, Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"));
     let removed = store.revoke_trust(&path, Some(&sha));

@@ -11,6 +11,7 @@
 
 mod agents;
 mod cache;
+pub mod correlation;
 pub mod metrics;
 mod provenance;
 pub(crate) mod quarantine;
@@ -25,7 +26,8 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
 use carbon_proto::{
-    AgentBypassEvent, CatchAction, CatchInfo, CatchState, Event, ModuleState, Outcome, ProtoError, Request, Response,
+    AgentBypassEvent, CatchAction, CatchInfo, CatchState, Event, IsolationState, ModuleState, Outcome, ProtoError,
+    Request, Response, TrustScope,
 };
 use ferrisetw::trace::UserTrace;
 
@@ -62,6 +64,7 @@ struct Shared {
     metrics: metrics::MetricsBook,
     queue: queue::TouchQueue,
     hash_cache: cache::HashCache,
+    correlation: correlation::CorrelationEngine,
     in_flight: Mutex<HashSet<u32>>,
 }
 
@@ -524,15 +527,29 @@ impl Shared {
             },
         }
 
-        // Immediate network isolation while the process is already frozen.
+        // Immediate network isolation while the process is already frozen, followed by independent WFP verification.
         let mut filter_ids = Vec::new();
+        let mut isolation = IsolationState::NotRequested;
         if let (Some(p), false) = (&path, windows_host || shared_runtime) {
             match firewall::block(p, "Carbon: caught program") {
                 Ok(ids) => {
                     filter_ids = ids;
+                    isolation = match firewall::verify_filters(&filter_ids) {
+                        Ok(v) => v.state(),
+                        Err(e) => {
+                            notes.push(format!("WFP filter verification failed: {e:#}."));
+                            IsolationState::Installed
+                        }
+                    };
+                    if matches!(isolation, IsolationState::Partial | IsolationState::Failed) {
+                        notes.push("Network isolation could not be fully verified in Windows Filtering Platform.".into());
+                    }
                     tracker.mark_isolated();
                 }
-                Err(e) => notes.push(format!("Cannot isolate network access: {e:#}.")),
+                Err(e) => {
+                    isolation = IsolationState::Failed;
+                    notes.push(format!("Cannot isolate network access: {e:#}."));
+                }
             }
         }
 
@@ -559,15 +576,63 @@ impl Shared {
             if !filter_ids.is_empty() {
                 let _ = firewall::unblock(&filter_ids);
                 filter_ids.clear();
+                isolation = IsolationState::NotRequested;
             }
         }
 
         let ProcessFacts { path, sha256, signed, motw, cmdline, parent_process, .. } = facts;
+        let cmdline = cmdline.map(|c| correlation::redact_cmdline(&c));
         let process_name = path
             .as_deref()
             .and_then(Path::file_name)
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| format!("Process {}", touch.pid));
+
+        let risk_level = self.correlation.record_signal(
+            process,
+            correlation::BehavioralSignal {
+                category: correlation::SignalCategory::BaitAccess,
+                detail: touch.hit.title.clone(),
+                observed_at: touch.received_at,
+                is_write: touch.is_write_or_delete,
+            },
+        );
+        if signed == Some(false) && motw == Some(true) {
+            self.correlation.record_signal(
+                process,
+                correlation::BehavioralSignal {
+                    category: correlation::SignalCategory::DownloadProvenance,
+                    detail: "unsigned internet download".into(),
+                    observed_at: touch.received_at,
+                    is_write: false,
+                },
+            );
+        }
+        if correlation::is_anomalous_genealogy(parent_process.as_deref(), path.as_deref()) {
+            self.correlation.record_signal(
+                process,
+                correlation::BehavioralSignal {
+                    category: correlation::SignalCategory::GenealogyAnomaly,
+                    detail: parent_process.clone().unwrap_or_default(),
+                    observed_at: touch.received_at,
+                    is_write: false,
+                },
+            );
+        }
+        let signals = self.correlation.signals_for(process);
+        let explanation = correlation::build_explanation(
+            &process_name,
+            path.as_deref(),
+            &touch.hit.title,
+            touch.is_write_or_delete,
+            frozen,
+            isolation,
+            signed,
+            motw,
+            parent_process.as_deref(),
+            risk_level,
+            &signals,
+        );
 
         let info = CatchInfo {
             id,
@@ -579,7 +644,7 @@ impl Shared {
             file: touch.hit.path.display().to_string(),
             state: CatchState::Waiting,
             frozen,
-            offline: !filter_ids.is_empty(),
+            offline: matches!(isolation, IsolationState::Verified | IsolationState::ExperimentallyVerified | IsolationState::Installed),
             note: None,
             parent_process,
             cmdline,
@@ -588,6 +653,9 @@ impl Shared {
             motw,
             is_shared_runtime: genuine_shared_runtime,
             quarantined: false,
+            isolation,
+            risk_level,
+            explanation: Some(explanation),
         };
         state.store.records.push(Record {
             info,
@@ -708,6 +776,10 @@ impl Shared {
                 path: PathBuf::from(&path),
                 sha256: record.sha256.clone(),
                 added_at: unix_now(),
+                scope: TrustScope::PermanentVersion,
+                expires_at: None,
+                signed: record.info.signed,
+                motw: record.info.motw,
             };
             if trusted.sha256.is_none() {
                 record.info.note = Some("Carbon could not read its file, so it is not trusted from now on.".into());
@@ -1193,6 +1265,9 @@ mod tests {
                     motw: None,
                     is_shared_runtime: false,
                     quarantined: false,
+                    isolation: IsolationState::NotRequested,
+                    risk_level: carbon_proto::RiskLevel::Normal,
+                    explanation: None,
                 },
                 started: id + 10,
                 suspension_pending: false,

@@ -14,9 +14,9 @@ use windows::Win32::NetworkManagement::WindowsFilteringPlatform::{
     FWP_MATCH_EQUAL, FWPM_CONDITION_ALE_APP_ID, FWPM_FILTER_CONDITION0, FWPM_FILTER_FLAG_PERSISTENT, FWPM_FILTER0,
     FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWPM_LAYER_ALE_AUTH_CONNECT_V6, FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4,
     FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6, FWPM_PROVIDER_FLAG_PERSISTENT, FWPM_PROVIDER0, FWPM_SUBLAYER_FLAG_PERSISTENT,
-    FWPM_SUBLAYER0, FwpmEngineClose0, FwpmEngineOpen0, FwpmFilterAdd0, FwpmFilterDeleteById0, FwpmFreeMemory0,
-    FwpmGetAppIdFromFileName0, FwpmProviderAdd0, FwpmSubLayerAdd0, FwpmTransactionAbort0, FwpmTransactionBegin0,
-    FwpmTransactionCommit0,
+    FWPM_SUBLAYER0, FwpmEngineClose0, FwpmEngineOpen0, FwpmFilterAdd0, FwpmFilterDeleteById0, FwpmFilterGetById0,
+    FwpmFreeMemory0, FwpmGetAppIdFromFileName0, FwpmProviderAdd0, FwpmSubLayerAdd0, FwpmTransactionAbort0,
+    FwpmTransactionBegin0, FwpmTransactionCommit0,
 };
 use windows::Win32::System::Rpc::RPC_C_AUTHN_WINNT;
 use windows::core::{GUID, HSTRING, PCWSTR, PWSTR};
@@ -144,6 +144,50 @@ fn add_filters(engine: &Engine, app_id: *mut FWP_BYTE_BLOB, label: &str) -> anyh
         ids.push(id);
     }
     Ok(ids)
+}
+
+/// Result of independently querying WFP to confirm filter installation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilterVerification {
+    pub expected: usize,
+    pub present: usize,
+    pub missing: Vec<u64>,
+}
+
+impl FilterVerification {
+    pub fn state(&self) -> carbon_proto::IsolationState {
+        if self.expected == 0 || self.present == 0 {
+            carbon_proto::IsolationState::Failed
+        } else if self.present == self.expected && self.expected >= LAYERS.len() {
+            carbon_proto::IsolationState::Verified
+        } else {
+            carbon_proto::IsolationState::Partial
+        }
+    }
+}
+
+/// Independently queries the Windows Filtering Platform engine to confirm
+/// that every expected filter id is actually present.
+pub fn verify_filters(ids: &[u64]) -> anyhow::Result<FilterVerification> {
+    if ids.is_empty() {
+        return Ok(FilterVerification { expected: 0, present: 0, missing: Vec::new() });
+    }
+    let engine = open()?;
+    let mut present = 0usize;
+    let mut missing = Vec::new();
+    for &id in ids {
+        let mut ptr: *mut FWPM_FILTER0 = null_mut();
+        // SAFETY: `ptr` is populated by WFP on success and freed immediately below.
+        let code = unsafe { FwpmFilterGetById0(engine.0, id, &mut ptr) };
+        if code == 0 && !ptr.is_null() {
+            present += 1;
+            // SAFETY: allocated by FwpmFilterGetById0.
+            unsafe { FwpmFreeMemory0(&mut ptr as *mut *mut FWPM_FILTER0 as *mut *mut core::ffi::c_void) };
+        } else {
+            missing.push(id);
+        }
+    }
+    Ok(FilterVerification { expected: ids.len(), present, missing })
 }
 
 /// Removes filters added by [`block`]. Ones already gone are fine.

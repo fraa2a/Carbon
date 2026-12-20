@@ -1,5 +1,58 @@
 use serde::{Deserialize, Serialize};
 
+/// Verified state of WFP network isolation for a caught program.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IsolationState {
+    #[default]
+    NotRequested,
+    Requested,
+    Installed,
+    Verified,
+    ExperimentallyVerified,
+    Partial,
+    Failed,
+}
+
+/// Behavioral risk classification from the local correlation engine.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RiskLevel {
+    #[default]
+    Normal,
+    Unusual,
+    Suspicious,
+    HighConfidence,
+}
+
+/// Structured 5-question incident explanation for the UI.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IncidentExplanation {
+    pub what_happened: String,
+    pub program: String,
+    pub data_at_risk: String,
+    pub actions_taken: String,
+    pub recommended_next: String,
+    #[serde(default)]
+    pub observed_facts: Vec<String>,
+    #[serde(default)]
+    pub deductions: Vec<String>,
+    #[serde(default)]
+    pub timeline: Vec<String>,
+}
+
+/// Scope of a user-granted trust entry.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TrustScope {
+    Once,
+    ThisRun,
+    Temporary { expires_at: u64 },
+    Category { category: String },
+    #[default]
+    PermanentVersion,
+}
+
 /// A program Carbon caught opening a bait, and what was done about it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CatchInfo {
@@ -44,6 +97,15 @@ pub struct CatchInfo {
     /// Its file is in Carbon's quarantine and can be put back.
     #[serde(default)]
     pub quarantined: bool,
+    /// Independently verified WFP network isolation state.
+    #[serde(default)]
+    pub isolation: IsolationState,
+    /// Risk level assigned by the local correlation engine.
+    #[serde(default)]
+    pub risk_level: RiskLevel,
+    /// Structured 5-question explanation and timeline for the user.
+    #[serde(default)]
+    pub explanation: Option<IncidentExplanation>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,7 +135,7 @@ pub enum CatchAction {
     UnfreezeOnce,
 }
 
-/// A program the user let run. Trust ends if the file changes.
+/// A program the user let run. Trust ends if the file, signature, or context changes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrustedInfo {
     pub path: String,
@@ -82,4 +144,10 @@ pub struct TrustedInfo {
     /// Seconds since the Unix epoch; 0 when not recorded.
     #[serde(default)]
     pub added_at: u64,
+    #[serde(default)]
+    pub scope: TrustScope,
+    #[serde(default)]
+    pub expires_at: Option<u64>,
+    #[serde(default)]
+    pub signed: Option<bool>,
 }

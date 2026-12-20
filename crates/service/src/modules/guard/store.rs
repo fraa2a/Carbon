@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use carbon_proto::{CatchInfo, CatchState, TrustedInfo};
+use carbon_proto::{CatchInfo, CatchState, IsolationState, RiskLevel, TrustScope, TrustedInfo};
 use serde::{Deserialize, Serialize};
 
 use crate::system::process::ProcessRef;
@@ -52,7 +52,7 @@ pub struct Record {
     pub launcher: Option<ProcessRef>,
 }
 
-/// A program the user let run. Trust ends if the file changes.
+/// A program the user let run. Trust is contextual, bounded, and revocable.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Trusted {
     pub path: PathBuf,
@@ -60,6 +60,14 @@ pub struct Trusted {
     /// Seconds since the Unix epoch.
     #[serde(default)]
     pub added_at: u64,
+    #[serde(default)]
+    pub scope: TrustScope,
+    #[serde(default)]
+    pub expires_at: Option<u64>,
+    #[serde(default)]
+    pub signed: Option<bool>,
+    #[serde(default)]
+    pub motw: Option<bool>,
 }
 
 /// Compact crash-recovery journal entry appended before `process::freeze`.
@@ -135,6 +143,9 @@ impl CatchStore {
                     motw: None,
                     is_shared_runtime: entry.shared_runtime,
                     quarantined: false,
+                    isolation: IsolationState::NotRequested,
+                    risk_level: RiskLevel::Normal,
+                    explanation: None,
                 },
                 started: entry.started,
                 suspension_pending: true,
@@ -172,8 +183,58 @@ impl CatchStore {
     /// Trust always takes a matching hash: a file that cannot be read, or an
     /// entry saved without one, is never trusted.
     pub fn is_trusted(&self, path: &Path, sha256: Option<&str>) -> bool {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        self.is_trusted_contextual(path, sha256, None, None, None, now)
+    }
+
+    /// Contextual trust evaluation: checks hash, expiration, signature regression,
+    /// MOTW provenance regression, and category scope.
+    pub fn is_trusted_contextual(
+        &self,
+        path: &Path,
+        sha256: Option<&str>,
+        signed: Option<bool>,
+        motw: Option<bool>,
+        category: Option<&str>,
+        now_unix: u64,
+    ) -> bool {
         let Some(sha256) = sha256 else { return false };
-        self.trusted.iter().any(|t| same_path(&t.path, path) && t.sha256.as_deref() == Some(sha256))
+        self.trusted.iter().any(|t| {
+            if !same_path(&t.path, path) || t.sha256.as_deref() != Some(sha256) {
+                return false;
+            }
+            if t.expires_at.is_some_and(|exp| exp <= now_unix) {
+                return false;
+            }
+            match &t.scope {
+                TrustScope::Once | TrustScope::ThisRun => return false,
+                TrustScope::Temporary { expires_at } if *expires_at <= now_unix => return false,
+                TrustScope::Category { category: allowed_cat } => {
+                    if !category.is_some_and(|c| c.eq_ignore_ascii_case(allowed_cat)) {
+                        return false;
+                    }
+                }
+                TrustScope::Temporary { .. } | TrustScope::PermanentVersion => {}
+            }
+            // Re-evaluate automatically if signature regressed or internet MOTW appeared.
+            if t.signed == Some(true) && signed == Some(false) {
+                return false;
+            }
+            if t.motw == Some(false) && motw == Some(true) {
+                return false;
+            }
+            true
+        })
+    }
+
+    /// Revokes every stored trust entry at once.
+    pub fn revoke_all_trust(&mut self) -> usize {
+        let n = self.trusted.len();
+        self.trusted.clear();
+        n
     }
 
     /// Drops the trust in `path`: the version with this hash, or every one
@@ -190,7 +251,14 @@ impl CatchStore {
         self.trusted
             .iter()
             .rev()
-            .map(|t| TrustedInfo { path: t.path.display().to_string(), sha256: t.sha256.clone(), added_at: t.added_at })
+            .map(|t| TrustedInfo {
+                path: t.path.display().to_string(),
+                sha256: t.sha256.clone(),
+                added_at: t.added_at,
+                scope: t.scope.clone(),
+                expires_at: t.expires_at,
+                signed: t.signed,
+            })
             .collect()
     }
 
@@ -237,7 +305,15 @@ mod tests {
     use super::*;
 
     fn store(sha256: Option<&str>) -> CatchStore {
-        let trusted = Trusted { path: r"C:\x\App.exe".into(), sha256: sha256.map(str::to_owned), added_at: 1 };
+        let trusted = Trusted {
+            path: r"C:\x\App.exe".into(),
+            sha256: sha256.map(str::to_owned),
+            added_at: 1,
+            scope: TrustScope::PermanentVersion,
+            expires_at: None,
+            signed: None,
+            motw: None,
+        };
         CatchStore { trusted: vec![trusted], ..Default::default() }
     }
 
