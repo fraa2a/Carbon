@@ -3,13 +3,7 @@ import { Card, Empty, Loading, ProgramIcon } from "../components/common";
 import { Button } from "../components/ui/button";
 import { Switch } from "../components/ui/switch";
 import { Icon, type IconName } from "../icons";
-import {
-  desktop,
-  usePrograms,
-  type Entry,
-  type Snapshot,
-  type Tone,
-} from "../bridge";
+import { usePrograms, type Entry, type Snapshot, type Tone } from "../bridge";
 import { CatchFacts, Decision, FatePill } from "./catch";
 import { TestDialog } from "./test";
 import type { ViewProps } from "./index";
@@ -97,7 +91,6 @@ function Status({ s, actions, go, manage }: ViewProps) {
             Test protection
           </Button>
         )}
-        {s.read_only && <AdminButton actions={actions} />}
       </Hero>
       <div className="layers">
         {manage ? (
@@ -290,21 +283,5 @@ function Layer({
       <h2>{title}</h2>
       <p>{text}</p>
     </section>
-  );
-}
-
-export function AdminButton({ actions }: Pick<ViewProps, "actions">) {
-  return (
-    <Button
-      disabled={actions.busy("admin")}
-      onClick={() =>
-        void actions.run("admin", () =>
-          desktop!.core.invoke("restart_as_admin"),
-        )
-      }
-    >
-      <Icon name="lock" />
-      Open as administrator
-    </Button>
   );
 }

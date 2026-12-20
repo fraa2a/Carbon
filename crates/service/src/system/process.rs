@@ -7,9 +7,8 @@ use std::path::PathBuf;
 
 use anyhow::{Context, bail};
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, NTSTATUS};
-use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_ACCESS_RIGHTS, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetProcessTimes, OpenProcess, PROCESS_ACCESS_RIGHTS, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
     PROCESS_SUSPEND_RESUME, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess,
     WaitForSingleObject,
 };
@@ -71,29 +70,6 @@ pub fn image_path(pid: u32) -> Option<PathBuf> {
 
 /// Whether the process runs as SYSTEM or an elevated administrator. False
 /// when Windows will not say.
-pub fn is_elevated(pid: u32) -> bool {
-    let Ok(process) = open(pid, PROCESS_QUERY_LIMITED_INFORMATION) else { return false };
-    let mut token = HANDLE::default();
-    // SAFETY: `process` is open and `token` is a valid out pointer.
-    if unsafe { OpenProcessToken(process.0, TOKEN_QUERY, &mut token) }.is_err() {
-        return false;
-    }
-    let token = Handle(token);
-    let mut elevation = TOKEN_ELEVATION::default();
-    let mut length = 0;
-    // SAFETY: the buffer is a TOKEN_ELEVATION of the size passed.
-    let read = unsafe {
-        GetTokenInformation(
-            token.0,
-            TokenElevation,
-            Some((&raw mut elevation).cast()),
-            size_of::<TOKEN_ELEVATION>() as u32,
-            &mut length,
-        )
-    };
-    read.is_ok() && elevation.TokenIsElevated != 0
-}
-
 /// Opens the process only if it is still the run that was caught.
 fn open_same(process: ProcessRef, access: PROCESS_ACCESS_RIGHTS) -> anyhow::Result<Option<Handle>> {
     let handle = match open(process.pid, access | PROCESS_QUERY_LIMITED_INFORMATION) {

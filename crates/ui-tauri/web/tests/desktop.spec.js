@@ -112,7 +112,7 @@ test("a caught program takes the overview and quarantine asks first", async ({
   ]);
 });
 
-test("without administrator rights nothing private shows", async ({ page }) => {
+test("a copy that is not installed shows nothing private", async ({ page }) => {
   await load(page, {
     ...health,
     // Never sent by the service here, and never shown if it were.
@@ -124,10 +124,7 @@ test("without administrator rights nothing private shows", async ({ page }) => {
   await expect(page.getByText("invoice_viewer.exe")).toHaveCount(0);
   for (const name of ["Baits", "Site blocker", "Apps", "History"]) {
     await open(page, name);
-    await expect(page.getByText("Administrator only")).toBeVisible();
-    await expect(
-      page.getByRole("button", { name: "Open as administrator" }),
-    ).toBeVisible();
+    await expect(page.getByText("Open the installed Carbon")).toBeVisible();
   }
 });
 
@@ -269,4 +266,48 @@ test("an update is installed only after a second click", async ({
   expect(await sent(page)).toEqual([]);
   await install.click();
   await expect.poll(() => sent(page)).toEqual(["install_update"]);
+});
+
+test("a part of Windows without a file opens and closes", async ({ page }) => {
+  await load(page, {
+    ...base,
+    apps: [
+      {
+        ...base.apps[0],
+        path: "",
+        name: "Windows system",
+        windows: true,
+        can_block: false,
+      },
+      ...base.apps,
+    ],
+  });
+  await open(page, "Apps");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.getByText("Show parts of Windows").click();
+  await page.getByRole("searchbox").fill("windows system");
+  const row = page.getByRole("button", { name: "Windows system" });
+  await row.click();
+  const sheet = page.getByRole("dialog");
+  await expect(sheet).toBeVisible();
+  await expect(sheet.getByText("Show in folder")).toHaveCount(0);
+  await sheet.getByRole("button", { name: "Close" }).click();
+  await expect(sheet).toHaveCount(0);
+  await row.click();
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+});
+
+test("restore in history asks, then restores", async ({ page }) => {
+  await load(page, {
+    ...base,
+    history: [entry(4, { fate: "quarantined", held: true })],
+  });
+  await open(page, "History");
+  await page.getByRole("button", { name: "Restore", exact: true }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.getByRole("button", { name: "Restore and trust" }).click();
+  expect(await sent(page)).toEqual([
+    { type: "resolve_catch", id: 4, action: "allow" },
+  ]);
 });

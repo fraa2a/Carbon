@@ -36,9 +36,11 @@ use serde::{Deserialize, Serialize};
 pub const PIPE_NAME: &str = r"\\.\pipe\carbon";
 
 /// Bumped whenever a change would break an older front end.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
-/// Only interactive, local sessions. Returns redacted health and no private data.
+/// Open to interactive, local sessions. The Carbon app installed next to the
+/// service sees everything here and may do what does not weaken protection.
+/// Any other program gets redacted health and no private data.
 pub const STATUS_PIPE: &str = r"\\.\pipe\carbon-status";
 
 /// A request from a front end, tagged with an id the reply will carry back.
@@ -125,7 +127,12 @@ pub enum Outcome {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
-    Hello { service_version: String, protocol_version: u32 },
+    Hello {
+        service_version: String,
+        protocol_version: u32,
+        /// False when this front end only gets redacted health.
+        full_view: bool,
+    },
     Status { status: ServiceStatus },
     /// `checked_at`: seconds since the Unix epoch when the last bait check
     /// finished. `None` until the first one has run.
@@ -178,6 +185,8 @@ pub enum ProtoError {
     /// The request carries a value that makes no sense, e.g. a site name
     /// with spaces in it.
     Invalid(String),
+    /// Only an administrator may do this.
+    NeedsAdmin(String),
     Internal(String),
 }
 
@@ -188,6 +197,7 @@ impl std::fmt::Display for ProtoError {
             ProtoError::NotIntroduced(m) => write!(f, "hello expected first: {m}"),
             ProtoError::NotFound(m) => write!(f, "not found: {m}"),
             ProtoError::Invalid(m) => write!(f, "not valid: {m}"),
+            ProtoError::NeedsAdmin(m) => write!(f, "{m}"),
             ProtoError::Internal(m) => write!(f, "service error: {m}"),
         }
     }

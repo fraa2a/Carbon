@@ -107,6 +107,9 @@ const CATALOG: &[Agent] = &[
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    /// Saved under a new name: files from when this was on by default say
+    /// `enabled: true` even if the user never chose it.
+    #[serde(rename = "allowed")]
     pub enabled: bool,
     pub mode: AgentMode,
     /// Agents not listed are enabled.
@@ -117,7 +120,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { enabled: true, mode: AgentMode::Strict, agents: BTreeMap::new(), recent_bypasses: VecDeque::new() }
+        Config { enabled: false, mode: AgentMode::Strict, agents: BTreeMap::new(), recent_bypasses: VecDeque::new() }
     }
 }
 
@@ -245,7 +248,7 @@ impl Agents {
         };
         let config = config.unwrap_or_else(|e| {
             tracing::error!("cannot read {}, coding agents are not let through: {e:#}", path.display());
-            Config { enabled: false, ..Config::default() }
+            Config::default()
         });
         Agents { config, path, ..Default::default() }
     }
@@ -382,9 +385,13 @@ mod tests {
         evaluate(agents, CLAUDE, bait, false, signed_by("Anthropic, PBC"), false)
     }
 
+    fn allowing() -> Agents {
+        Agents { config: Config { enabled: true, ..Config::default() }, ..Agents::default() }
+    }
+
     #[test]
     fn a_verified_agent_may_only_read() {
-        let mut agents = Agents::default();
+        let mut agents = allowing();
         assert!(reads(&mut agents, "ssh-key"));
         let check = signed_by("Anthropic, PBC");
         assert!(!evaluate(&mut agents, CLAUDE, "ssh-key", true, check, true));
@@ -392,7 +399,7 @@ mod tests {
 
     #[test]
     fn switches_turn_the_bypass_off() {
-        let mut agents = Agents::default();
+        let mut agents = allowing();
         assert!(agents.set_enabled("claude-code", false));
         assert!(!reads(&mut agents, "ssh-key"));
         assert!(agents.set_enabled("claude-code", true));
@@ -403,7 +410,7 @@ mod tests {
 
     #[test]
     fn a_name_alone_proves_nothing() {
-        let mut agents = Agents::default();
+        let mut agents = allowing();
         let unsigned = Check { signature: Some(Signature::default()), motw: Some(false), cmdline: None };
         let mut check = |check: Check, trusted| evaluate(&mut agents, CLAUDE, "ssh-key", false, check, trusted);
         assert!(!check(unsigned.clone(), false));
@@ -415,7 +422,7 @@ mod tests {
 
     #[test]
     fn gh_counts_only_while_running_copilot() {
-        let mut agents = Agents::default();
+        let mut agents = allowing();
         let mut run = |cmdline: &str| {
             let check = Check { cmdline: Some(cmdline.into()), ..signed_by("GitHub, Inc.") };
             evaluate(&mut agents, r"C:\x\gh.exe", "ssh-key", false, check, false)
@@ -428,7 +435,7 @@ mod tests {
 
     #[test]
     fn strict_keeps_wallets_browsers_and_apps_off_limits() {
-        let mut agents = Agents::default();
+        let mut agents = allowing();
         for bait in ["password-list", "aws-keys", "git-credentials", "ssh-key"] {
             assert!(reads(&mut agents, bait), "{bait}");
         }
@@ -443,11 +450,17 @@ mod tests {
     }
 
     #[test]
-    fn a_damaged_config_lets_nothing_through() {
+    fn nothing_is_let_through_until_the_user_says_so() {
         let path = std::env::temp_dir().join(format!("carbon-agents-test-{}.json", std::process::id()));
-        std::fs::write(&path, b"{").unwrap();
-        assert!(!Agents::load(path.clone()).config.enabled);
+        for old in ["{", r#"{"enabled":true}"#] {
+            std::fs::write(&path, old).unwrap();
+            assert!(!Agents::load(path.clone()).config.enabled, "{old}");
+        }
+        let mut agents = allowing();
+        agents.path = path.clone();
+        agents.save().unwrap();
+        assert!(Agents::load(path.clone()).config.enabled);
         std::fs::remove_file(&path).unwrap();
-        assert!(Agents::load(path).config.enabled);
+        assert!(!Agents::load(path).config.enabled);
     }
 }

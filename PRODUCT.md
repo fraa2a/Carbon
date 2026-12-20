@@ -39,8 +39,9 @@ trust it or remove it); managing baits; managing network blocks.
 
 - Implemented: bait monitoring, Guard decisions, quarantine, DNS filtering,
   app network rules, service health, history and desktop settings.
-- Standard interactive sessions get redacted health. Service controls and
-  private activity require administrator access. The service runs independently.
+- The installed app shows everything without administrator rights. Weakening
+  protection asks Windows for permission, one action at a time. Other programs
+  get redacted health. The service runs independently.
 - Windows x64, Tauri 2 and WebView2. React 19, shadcn/ui (Radix), Vite,
   local assets and bottom-right react-hot-toast feedback. See ARCHITECTURE.md.
 - Test builds only; no claim of detection efficacy or stable release readiness.
