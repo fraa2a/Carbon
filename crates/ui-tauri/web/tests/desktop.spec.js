@@ -311,3 +311,59 @@ test("restore in history asks, then restores", async ({ page }) => {
     { type: "resolve_catch", id: 4, action: "allow" },
   ]);
 });
+
+for (const [width, height] of [
+  [1120, 760],
+  [720, 540],
+])
+  test(`overview never scrolls at ${width}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const long = { process: "Long name ".repeat(9) + ".exe" };
+    const recent = [1, 2, 3, 4, 5, 6].map((id) => entry(id, long));
+    const old = entry(9, {
+      process: "old.exe",
+      at: Date.now() / 1000 - 8 * 86400,
+    });
+    const problem = (id) => ({
+      title: "Problem " + id,
+      detail: "Something to look at. ".repeat(6),
+      tone: "warn",
+      page: "Baits",
+    });
+    await load(page, {
+      ...base,
+      detail: "A long line about what is wrong. ".repeat(5),
+      problems: [1, 2, 3, 4, 5, 6].map(problem),
+      history: [...recent, old],
+    });
+    const spare = () =>
+      page.locator("main").evaluate((m) => m.scrollHeight - m.clientHeight);
+    expect(await spare()).toBe(0);
+    await expect(page.getByText("old.exe")).toHaveCount(0);
+
+    await load(page, {
+      ...base,
+      catch_alert: entry(1, { fate: "waiting", cmdline: "x ".repeat(900) }),
+      waiting: 1,
+    });
+    expect(await spare()).toBe(0);
+    await expect(
+      page.getByRole("button", { name: "Trust", exact: true }),
+    ).toBeInViewport();
+  });
+
+test("apps are one list that scrolls", async ({ page }) => {
+  const apps = Array.from({ length: 60 }, (_, i) => ({
+    ...base.apps[0],
+    path: `C:\\x\\app${i}.exe`,
+    name: `app${String(i).padStart(2, "0")}.exe`,
+  }));
+  await load(page, { ...base, apps });
+  await open(page, "Apps");
+  await expect(page.locator(".table li")).toHaveCount(60);
+  const last = page.locator(".table li").last();
+  await expect(last).not.toBeInViewport();
+  await last.scrollIntoViewIfNeeded();
+  await expect(last).toBeInViewport();
+  await expect(page.getByRole("searchbox")).toBeInViewport();
+});
