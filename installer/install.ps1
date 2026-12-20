@@ -7,6 +7,13 @@ $stage = Join-Path $env:ProgramFiles ('Carbon.stage.' + [guid]::NewGuid())
 $previous = Join-Path $env:ProgramFiles 'Carbon.previous'
 $data = Join-Path $env:ProgramData 'Carbon'
 $files = @('carbon.exe', 'carbon-svc.exe', 'uninstall.ps1')
+$optionalFiles = @('update.ps1', 'manifest.json')
+$copyFiles = @($files)
+foreach ($opt in $optionalFiles) {
+    if (Test-Path -LiteralPath (Join-Path $source $opt) -PathType Leaf) {
+        $copyFiles += $opt
+    }
+}
 $app = Join-Path $target 'carbon.exe'
 $svc = Join-Path $target 'carbon-svc.exe'
 $manifest = Get-Content -Raw -LiteralPath (Join-Path $source 'manifest.json') | ConvertFrom-Json
@@ -61,7 +68,7 @@ if ($hadTarget) {
     Assert-RegularPath $target
     foreach ($item in (Get-ChildItem -LiteralPath $target -Force)) {
         Assert-RegularPath $item.FullName
-        if ($item.PSIsContainer -or $item.Name -notin $files) {
+        if ($item.PSIsContainer -or $item.Name -notin ($files + $optionalFiles)) {
             throw "Unexpected item in the install directory: $($item.Name). Nothing replaced."
         }
     }
@@ -73,12 +80,14 @@ $restart = $service -and $service.Status -ne 'Stopped'
 $swapped = $false
 $moved = $false
 try {
-    foreach ($file in $files) {
+    foreach ($file in $copyFiles) {
         $inputPath = Join-Path $source $file
         Assert-RegularPath $inputPath
         Copy-Item -LiteralPath $inputPath -Destination $stage
-        $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $stage $file)).Hash
-        if ($hash -ne $manifest.files.$file) { throw "Package integrity check failed for $file" }
+        if ($file -ne 'manifest.json') {
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $stage $file)).Hash
+            if ($hash -ne $manifest.files.$file) { throw "Package integrity check failed for $file" }
+        }
     }
     Get-Process carbon -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $app } | Stop-Process -Force
     if ($restart) {
@@ -120,7 +129,7 @@ try {
 } finally {
     # Staging contains only the three known files created above.
     if (Test-Path -LiteralPath $stage) {
-        foreach ($file in $files) {
+        foreach ($file in ($files + $optionalFiles)) {
             $staged = Join-Path $stage $file
             if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged -Force }
         }
@@ -128,12 +137,13 @@ try {
     }
 }
 if ($moved) {
-    foreach ($file in $files) {
+    foreach ($file in ($files + $optionalFiles)) {
         $old = Join-Path $previous $file
         if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Force }
     }
     [IO.Directory]::Delete($previous)
 }
+$uninstall = Join-Path $target 'uninstall.ps1'
 $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Carbon.lnk'))
 $shortcut.TargetPath = $app
 $shortcut.Description = 'Carbon protection'
@@ -141,4 +151,23 @@ $shortcut.Save()
 if (!$hadTarget) {
     Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Carbon -Value "`"$app`" --tray"
 }
+# Register in Windows Settings -> Apps -> Installed apps.
+$uninstallKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Carbon'
+if (!(Test-Path -LiteralPath $uninstallKey)) {
+    New-Item -Path $uninstallKey -Force | Out-Null
+}
+$sizeBytes = (Get-ChildItem -LiteralPath $target -File | Measure-Object -Property Length -Sum).Sum
+$sizeKb = [int][Math]::Ceiling($sizeBytes / 1024)
+$uninstallCmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$uninstall`""
+Set-ItemProperty -LiteralPath $uninstallKey -Name DisplayName -Value 'Carbon'
+Set-ItemProperty -LiteralPath $uninstallKey -Name DisplayVersion -Value ([string]$manifest.version)
+Set-ItemProperty -LiteralPath $uninstallKey -Name Publisher -Value 'Carbon'
+Set-ItemProperty -LiteralPath $uninstallKey -Name InstallLocation -Value $target
+Set-ItemProperty -LiteralPath $uninstallKey -Name DisplayIcon -Value "$app,0"
+Set-ItemProperty -LiteralPath $uninstallKey -Name UninstallString -Value $uninstallCmd
+Set-ItemProperty -LiteralPath $uninstallKey -Name QuietUninstallString -Value $uninstallCmd
+Set-ItemProperty -LiteralPath $uninstallKey -Name URLInfoAbout -Value 'https://github.com/fraa2a/Carbon'
+Set-ItemProperty -LiteralPath $uninstallKey -Name NoModify -Value 1 -Type DWord
+Set-ItemProperty -LiteralPath $uninstallKey -Name NoRepair -Value 1 -Type DWord
+Set-ItemProperty -LiteralPath $uninstallKey -Name EstimatedSize -Value $sizeKb -Type DWord
 Write-Host 'Carbon service started. Open Carbon from Start to verify module health.'
