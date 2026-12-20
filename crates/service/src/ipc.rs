@@ -123,6 +123,9 @@ fn is_sensitive(request: &Request) -> bool {
             | Request::SetAgentsEnabled { .. }
             | Request::SetAgentEnabled { .. }
             | Request::SetAgentMode { .. }
+            | Request::SetShieldList { .. }
+            | Request::SetSiteAllowed { .. }
+            | Request::SetAppBlocked { .. }
     )
 }
 
@@ -259,6 +262,7 @@ mod tests {
         assert!(is_sensitive(&Request::SetShieldEnabled { enabled: false }));
         assert!(is_sensitive(&Request::SetBaitEnabled { id: "x".into(), enabled: false }));
         assert!(is_sensitive(&Request::SetAgentsEnabled { enabled: true }));
+        assert!(is_sensitive(&Request::SetAppBlocked { path: "x".into(), blocked: false }));
         assert!(is_sensitive(&Request::RevokeTrust { path: "x".into(), sha256: None }));
         assert!(!is_sensitive(&Request::SetShieldEnabled { enabled: true }));
         assert!(!is_sensitive(&Request::SetBaitEnabled { id: "x".into(), enabled: true }));

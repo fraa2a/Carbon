@@ -6,6 +6,8 @@ use anyhow::Context;
 use carbon_proto::{CatchInfo, TrustedInfo};
 use serde::{Deserialize, Serialize};
 
+use crate::system::process::ProcessRef;
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct CatchStore {
     #[serde(default)]
@@ -35,6 +37,9 @@ pub struct Record {
     /// SHA-256 of the program file, when it could be read.
     #[serde(default)]
     pub sha256: Option<String>,
+    /// The program that started it, frozen with it until the user decides.
+    #[serde(default)]
+    pub launcher: Option<ProcessRef>,
 }
 
 /// A program the user let run. Trust ends if the file changes.

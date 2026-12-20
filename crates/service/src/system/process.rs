@@ -24,7 +24,7 @@ unsafe extern "system" {
 }
 
 /// One specific run of a program: its id plus when it started.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct ProcessRef {
     pub pid: u32,
     /// Creation time as a FILETIME value.
