@@ -86,7 +86,7 @@ fn icon(tone: Tone) -> Icon {
         Tone::Bad => [0xF2, 0x68, 0x5F],
         Tone::Neutral => [0xFA, 0xFA, 0xFA],
     };
-    let rgba = MARK.chunks_exact(4).flat_map(|pixel| [r, g, b, pixel[3]]).collect();
+    let rgba = MARK.as_chunks::<4>().0.iter().flat_map(|pixel| [r, g, b, pixel[3]]).collect();
     Icon::from_rgba(rgba, SIZE, SIZE).expect("the tray mark is 64 by 64")
 }
 

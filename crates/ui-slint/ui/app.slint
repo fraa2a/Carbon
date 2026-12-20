@@ -23,6 +23,14 @@ export struct CatchRow {
     waiting: bool,
     removed: bool,
     note: string,
+    parent: string,
+    cmdline: string,
+    // Abbreviated SHA-256.
+    hash: string,
+    // -1 unknown, 0 unsigned, 1 signed.
+    signed: int,
+    downloaded: bool,
+    shared: bool,
 }
 
 export struct BaitRow {
@@ -36,6 +44,8 @@ export struct BaitRow {
     tone: int,
     enabled: bool,
     changed: bool,
+    // Has files on disk that can be rewritten.
+    planted: bool,
     warning: string,
 }
 
@@ -57,6 +67,8 @@ export struct AppRow {
     name: string,
     detail: string,
     hosts: string,
+    // `4 TCP · 2 UDP`, empty when it has nothing open.
+    ports: string,
     online: bool,
     blocked: bool,
     can-block: bool,
@@ -68,6 +80,43 @@ export struct ResolverRow {
     title: string,
     blurb: string,
     chosen: bool,
+}
+
+// One of the four layers on the home screen.
+export struct PillarRow {
+    name: string,
+    status: string,
+    metric: string,
+    tone: int,
+    page: int,
+}
+
+export struct AgentRow {
+    id: string,
+    name: string,
+    status: string,
+    path: string,
+    tone: int,
+    enabled: bool,
+}
+
+export struct BypassRow {
+    title: string,
+    detail: string,
+}
+
+export struct TrustedRow {
+    path: string,
+    // Full hash, sent back to revoke exactly this entry.
+    sha256: string,
+    detail: string,
+}
+
+// Keyboard focus reports where it is, so a page can scroll it into view.
+global Focus {
+    in-out property <length> top;
+    in-out property <length> height;
+    in-out property <int> moves;
 }
 
 global Theme {
@@ -99,6 +148,7 @@ global Theme {
     out property <color> bad: #F2685F;
 
     out property <length> radius: 10px;
+    out property <string> mono: "Cascadia Mono";
     out property <length> content-width: 880px;
 
     public pure function tone-color(tone: int) -> color {
@@ -127,6 +177,8 @@ global Icons {
     out property <image> blocked: @image-url("icons/forbidden-circle.svg");
     out property <image> folder: @image-url("icons/folder-open.svg");
     out property <image> info: @image-url("icons/info-circle.svg");
+    out property <image> agents: @image-url("icons/code-square.svg");
+    out property <image> watch: @image-url("icons/eye.svg");
 }
 
 component Icon inherits Image {
@@ -150,6 +202,14 @@ component Pressable inherits Rectangle {
     forward-focus: scope;
     accessible-role: button;
     accessible-action-default => { if root.enabled { root.clicked(); } }
+
+    changed has-focus => {
+        if self.has-focus {
+            Focus.top = self.absolute-position.y;
+            Focus.height = self.height;
+            Focus.moves += 1;
+        }
+    }
 
     @children
 
@@ -189,6 +249,7 @@ component Button inherits Pressable {
     accessible-label: self.label;
     height: 34px;
     width: label-text.preferred-width + 30px;
+    opacity: self.enabled ? 1 : 0.5;
     border-radius: 8px;
     border-width: self.primary ? 0px : 1px;
     border-color: self.danger ? Theme.bad : Theme.jet-600;
@@ -213,6 +274,9 @@ component Toggle inherits Pressable {
     width: 40px;
     height: 22px;
     border-radius: 11px;
+    border-width: self.on ? 0px : 1px;
+    border-color: Theme.jet-400;
+    opacity: self.enabled ? 1 : 0.45;
     background: self.on ? (self.has-hover ? Theme.accent-hover : Theme.accent) : (self.has-hover ? Theme.jet-600 : Theme.jet-700);
     animate background { duration: 140ms; easing: ease-out; }
 
@@ -589,131 +653,269 @@ component ResizeEdges inherits Rectangle {
     TouchArea { x: root.width - root.grip; y: root.height - root.grip; width: root.grip; height: root.grip; mouse-cursor: nwse-resize; pointer-event(e) => { if e.kind == PointerEventKind.down { root.resize(7); } } }
 }
 
-// Something that needs the user. Stays until they act on it.
-component AlertBand inherits Rectangle {
-    in property <string> title;
-    in property <string> detail;
-    in property <string> action: "Replant";
-    // Empty hides the second button.
-    in property <string> second-action;
-    callback act;
-    callback second;
-    background: Theme.jet-900;
-    border-radius: 8px;
+// A fact about a program: icon and words, so colour is never the only cue.
+component Badge inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <color> tint: Theme.jet-200;
+    height: 24px;
+    width: row.preferred-width;
+    border-radius: 6px;
+    background: Theme.jet-850;
     border-width: 1px;
-    border-color: Theme.bad;
+    border-color: Theme.jet-700;
+    accessible-role: AccessibleRole.text;
+    accessible-label: self.label;
 
-    HorizontalLayout {
-        padding: 16px;
-        spacing: 14px;
-        VerticalLayout {
-            padding-top: 4px;
-            alignment: start;
-            StationMark { mark: 2; size: 12px; }
-        }
-        VerticalLayout {
-            spacing: 4px;
-            horizontal-stretch: 1;
-            Text {
-                text: root.title;
-                color: Theme.jet-50;
-                font-size: 14px;
-                font-weight: 600;
-                wrap: word-wrap;
-            }
-            Text {
-                text: root.detail;
-                color: Theme.jet-300;
-                font-size: 13px;
-                wrap: word-wrap;
-            }
-        }
+    row := HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 10px;
+        spacing: 6px;
         VerticalLayout {
             alignment: center;
-            spacing: 8px;
-            Button {
-                label: root.action;
-                primary: true;
-                clicked => { root.act(); }
-            }
-            if root.second-action != "": Button {
-                label: root.second-action;
-                clicked => { root.second(); }
+            Icon { source: root.icon; tint: root.tint; size: 14px; }
+        }
+        Text {
+            text: root.label;
+            color: root.tint;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// A label and its value, lined up with the ones above and below.
+component Fact inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <bool> mono;
+    spacing: 12px;
+    Text {
+        text: root.label;
+        width: 96px;
+        color: Theme.jet-400;
+        font-size: 12px;
+    }
+    Text {
+        text: root.value;
+        horizontal-stretch: 1;
+        color: Theme.jet-200;
+        font-family: root.mono ? Theme.mono : "Segoe UI Variable Text";
+        font-size: 12px;
+        wrap: char-wrap;
+    }
+}
+
+// What Carbon knows about a caught program.
+component Forensics inherits VerticalLayout {
+    in property <CatchRow> item;
+    spacing: 8px;
+
+    if root.item.signed >= 0 || root.item.downloaded || root.item.shared: HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        if root.item.signed == 1: Badge { icon: Icons.shield-check; label: "Signed"; }
+        if root.item.signed == 0: Badge { icon: Icons.shield-warning; label: "Unsigned"; tint: Theme.warn; }
+        if root.item.downloaded: Badge { icon: Icons.danger; label: "Downloaded from web"; tint: Theme.warn; }
+        if root.item.shared: Badge { icon: Icons.info; label: "Shared runtime"; }
+    }
+    if root.item.shared: Text {
+        text: "Other programs need this file to run, so Carbon never quarantines it or cuts it off.";
+        color: Theme.jet-300;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+    if root.item.parent != "": Fact { label: "Launched by"; value: root.item.parent; }
+    if root.item.path != "": Fact { label: "Program file"; value: root.item.path; }
+    if root.item.hash != "": Fact { label: "SHA-256"; value: root.item.hash; mono: true; }
+    if root.item.cmdline != "": Rectangle {
+        background: Theme.jet-950;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: Theme.jet-750;
+        accessible-role: AccessibleRole.text;
+        accessible-label: "Command line: " + root.item.cmdline;
+        VerticalLayout {
+            padding: 10px;
+            Text {
+                text: root.item.cmdline;
+                color: Theme.jet-200;
+                font-family: Theme.mono;
+                font-size: 12px;
+                wrap: char-wrap;
             }
         }
     }
 }
 
-component CatchItem inherits Rectangle {
+// The decisions open for one catch.
+component CatchActions inherits VerticalLayout {
     in property <CatchRow> item;
-    // true: remove it, false: let it run.
-    callback resolve(bool);
+    // 0 quarantine, 1 kill, 2 allow once, 3 trust.
+    callback act(int);
+    spacing: 8px;
 
     HorizontalLayout {
-        padding-top: 14px;
-        padding-bottom: 14px;
-        spacing: 14px;
+        alignment: start;
+        spacing: 8px;
+        if root.item.waiting: Button {
+            label: root.item.shared ? "Close it" : "Quarantine";
+            primary: true;
+            clicked => { root.act(0); }
+        }
+        // Closing a shared runtime already leaves its file, so there is no second choice.
+        if root.item.waiting && !root.item.shared: Button {
+            label: "Kill";
+            clicked => { root.act(1); }
+        }
+        if root.item.waiting: Button {
+            label: "Allow once";
+            clicked => { root.act(2); }
+        }
+        if root.item.waiting && root.item.path != "": Button {
+            label: "Trust";
+            danger: true;
+            clicked => { root.act(3); }
+        }
+        if root.item.removed: Button {
+            label: "Trust and restore";
+            clicked => { root.act(3); }
+        }
+        if !root.item.waiting && !root.item.removed: Button {
+            label: root.item.shared ? "Close it" : "Quarantine";
+            clicked => { root.act(0); }
+        }
+    }
+    if root.item.waiting: Text {
+        text: (root.item.shared ? "" : "Kill closes it and leaves the file. ") + "Allow once lets it carry on this time. Trust lets it run from now on, until you revoke it in Settings.";
+        color: Theme.jet-400;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+}
 
-        VerticalLayout {
-            padding-top: 5px;
-            alignment: start;
-            StationMark { mark: root.item.waiting ? 2 : 1; }
-        }
-        VerticalLayout {
-            horizontal-stretch: 1;
-            spacing: 3px;
-            Text {
-                text: root.item.process;
-                color: Theme.jet-50;
-                font-size: 14px;
-                font-weight: 600;
-                overflow: elide;
+component CatchItem inherits Rectangle {
+    in property <CatchRow> item;
+    callback act(int);
+
+    VerticalLayout {
+        padding-top: 16px;
+        padding-bottom: 16px;
+        spacing: 12px;
+
+        HorizontalLayout {
+            spacing: 14px;
+            VerticalLayout {
+                padding-top: 5px;
+                alignment: start;
+                StationMark { mark: root.item.waiting ? 2 : 1; }
             }
-            Text {
-                text: root.item.what;
-                color: Theme.jet-300;
-                font-size: 13px;
-                wrap: word-wrap;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 3px;
+                Text {
+                    text: root.item.process;
+                    color: Theme.jet-50;
+                    font-size: 15px;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.item.what;
+                    color: Theme.jet-300;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
             }
-            if root.item.path != "": Text {
-                text: root.item.path;
-                color: Theme.jet-400;
-                font-size: 12px;
-                overflow: elide;
-            }
-            if root.item.note != "": Text {
-                text: root.item.note;
-                color: Theme.warn;
-                font-size: 12px;
-                wrap: word-wrap;
-            }
-        }
-        VerticalLayout {
-            alignment: center;
             Text {
                 text: root.item.state;
                 color: Theme.tone-color(root.item.tone);
                 font-size: 13px;
+                font-weight: 600;
                 horizontal-alignment: right;
             }
         }
-        if root.item.waiting: VerticalLayout {
-            alignment: center;
-            Button {
-                label: "Remove it";
-                primary: true;
-                clicked => { root.resolve(true); }
-            }
-        }
-        VerticalLayout {
-            alignment: center;
-            Button {
-                label: root.item.removed ? "Put it back" : root.item.waiting ? "Let it run" : "Remove";
-                clicked => { root.resolve(!root.item.waiting && !root.item.removed); }
+        HorizontalLayout {
+            padding-left: 24px;
+            VerticalLayout {
+                spacing: 12px;
+                Forensics { item: root.item; }
+                if root.item.note != "": Text {
+                    text: root.item.note;
+                    color: Theme.warn;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+                CatchActions {
+                    item: root.item;
+                    act(action) => { root.act(action); }
+                }
             }
         }
     }
     Hairline { y: parent.height - 1px; }
+}
+
+// The four layers side by side: one board, not four cards.
+component PillarCell inherits Pressable {
+    in property <PillarRow> item;
+    in property <image> icon;
+    // Narrow windows drop the icon so the name fits.
+    in property <bool> compact;
+    accessible-label: self.item.name + ": " + self.item.status + ", " + self.item.metric;
+    border-radius: 8px;
+    background: self.pressed ? Theme.jet-800 : self.has-hover ? Theme.jet-850 : transparent;
+    animate background { duration: 120ms; easing: ease-out; }
+    horizontal-stretch: 1;
+    min-width: 0px;
+    min-height: cell.preferred-height;
+    preferred-width: 100px;
+
+    cell := VerticalLayout {
+        alignment: start;
+        padding: 12px;
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 8px;
+            if !root.compact: VerticalLayout {
+                alignment: center;
+                Icon { source: root.icon; tint: Theme.jet-300; size: 18px; }
+            }
+            Text {
+                text: root.item.name;
+                color: Theme.jet-200;
+                font-size: 13px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                StationMark {
+                    // Filled is on, struck is trouble, hollow and faint are not running.
+                    mark: root.item.tone == 1 ? 0 : root.item.tone == 3 ? 2 : root.item.tone == 2 ? 1 : 3;
+                    size: 9px;
+                }
+            }
+            Text {
+                text: root.item.status;
+                color: root.item.tone == 3 ? Theme.bad : root.item.tone == 2 ? Theme.warn : Theme.jet-50;
+                font-size: 15px;
+                font-weight: 600;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+        }
+        Text {
+            text: root.item.metric;
+            color: Theme.jet-400;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+    }
 }
 
 component ShieldListItem inherits Rectangle {
@@ -806,31 +1008,28 @@ component AppItem inherits Rectangle {
         padding-bottom: 12px;
         spacing: 14px;
         VerticalLayout {
-            padding-top: 6px;
-            alignment: start;
-            Rectangle {
-                width: 8px;
-                height: 8px;
-                border-radius: 4px;
-                background: root.item.blocked ? Theme.bad : root.item.online ? Theme.good : Theme.jet-600;
-            }
-        }
-        VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
-            spacing: 3px;
-            Text {
-                text: root.item.name;
-                color: Theme.jet-100;
-                font-size: 14px;
-                font-weight: 600;
-                overflow: elide;
+            spacing: 4px;
+            HorizontalLayout {
+                spacing: 10px;
+                Text {
+                    text: root.item.name;
+                    color: Theme.jet-100;
+                    font-size: 14px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                if root.item.blocked: Badge { icon: Icons.blocked; label: "Cut off"; tint: Theme.bad; }
+                if root.item.online: Badge { icon: Icons.network; label: "Online"; tint: Theme.good; }
+                Rectangle { horizontal-stretch: 1; }
             }
-            if root.item.detail != "": Text {
-                text: root.item.detail;
-                color: root.item.blocked ? Theme.bad : Theme.jet-400;
+            if root.item.ports != "" || root.item.detail != "": Text {
+                text: root.item.ports + (root.item.ports != "" && root.item.detail != "" ? " \u{00b7} " : "") + root.item.detail;
+                color: Theme.jet-300;
                 font-size: 12px;
-                overflow: elide;
+                wrap: word-wrap;
             }
             if root.item.hosts != "": Text {
                 text: "Talking to " + root.item.hosts;
@@ -840,7 +1039,7 @@ component AppItem inherits Rectangle {
             }
             if root.item.path != "": Text {
                 text: root.item.path;
-                color: Theme.jet-500;
+                color: Theme.jet-400;
                 font-size: 11px;
                 overflow: elide;
             }
@@ -966,129 +1165,153 @@ component Sieve inherits VerticalLayout {
     }
 }
 
-component BaitItem inherits VerticalLayout {
+// One bait in the list. Choosing it opens its detail beside the list.
+component BaitEntry inherits Pressable {
     in property <BaitRow> item;
-    callback set-enabled(bool);
-    callback replant;
-    // Waiting for the user to read the warning before adding this bait.
-    property <bool> confirming: false;
+    in property <bool> selected;
+    accessible-role: list-item;
+    accessible-label: self.item.title + ", " + self.item.state;
+    accessible-item-selectable: true;
+    accessible-item-selected: self.selected;
+    height: 40px;
+    border-radius: 8px;
+    background: self.selected ? Theme.jet-800 : self.has-hover ? Theme.jet-850 : transparent;
 
-    if root.item.section != "": VerticalLayout {
-        padding-top: 16px;
-        spacing: 8px;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            StationMark { mark: root.item.mark; }
+        }
         Text {
-            text: root.item.section;
-            color: Theme.jet-300;
+            text: root.item.title;
+            color: root.selected ? Theme.jet-50 : root.item.enabled ? Theme.jet-100 : Theme.jet-300;
             font-size: 13px;
+            font-weight: root.selected ? 600 : 400;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        if root.item.changed: Text {
+            text: "Changed";
+            color: Theme.bad;
+            font-size: 12px;
             font-weight: 600;
+            vertical-alignment: center;
         }
-        Rectangle { height: 1px; background: Theme.jet-700; }
     }
+}
 
-    Rectangle {
-        HorizontalLayout {
-            padding-top: 14px;
-            padding-bottom: 14px;
-            spacing: 14px;
+component BaitDetail inherits Flickable {
+    in property <BaitRow> item;
+    in property <string> checked;
+    callback toggle;
+    callback replant;
+    content-height: column.preferred-height;
 
-            VerticalLayout {
-                padding-top: 5px;
-                alignment: start;
-                StationMark { mark: root.item.mark; }
-            }
-            VerticalLayout {
-                horizontal-stretch: 1;
-                spacing: 3px;
-                Text {
-                    text: root.item.title;
-                    color: root.item.enabled ? Theme.jet-50 : Theme.jet-300;
-                    font-size: 14px;
-                    font-weight: 600;
-                    overflow: elide;
-                }
-                Text {
-                    text: root.item.blurb;
-                    color: Theme.jet-300;
-                    font-size: 13px;
-                    wrap: word-wrap;
-                }
-                if root.item.location != "": Text {
-                    text: root.item.location;
-                    color: Theme.jet-400;
-                    font-size: 12px;
-                    overflow: elide;
-                }
-            }
-            VerticalLayout {
-                alignment: center;
-                Text {
-                    text: root.item.state;
-                    max-width: 200px;
-                    color: root.item.tone == 3 ? Theme.bad : root.item.tone == 1 ? Theme.jet-100 : Theme.jet-400;
-                    font-size: 13px;
-                    horizontal-alignment: right;
-                    wrap: word-wrap;
-                }
-            }
-            if root.item.changed: VerticalLayout {
-                alignment: center;
-                Button {
-                    label: "Replant";
-                    primary: true;
-                    clicked => { root.replant(); }
-                }
-            }
-            VerticalLayout {
-                alignment: center;
-                Toggle {
-                    on: root.item.enabled;
-                    accessible-label: (root.item.enabled ? "Remove " : "Add ") + root.item.title;
-                    clicked => {
-                        if !root.item.enabled && root.item.warning != "" {
-                            root.confirming = true;
-                        } else {
-                            root.set-enabled(!root.item.enabled);
-                        }
-                    }
-                }
-            }
-        }
-        Hairline { y: parent.height - 1px; }
-    }
+    column := VerticalLayout {
+        width: root.width;
+        alignment: start;
+        padding: 20px;
+        spacing: 16px;
 
-    if root.confirming: Rectangle {
-        background: Theme.jet-900;
-        border-radius: 6px;
-        border-width: 1px;
-        border-color: Theme.warn;
-        HorizontalLayout {
-            padding: 12px;
-            spacing: 12px;
+        VerticalLayout {
+            spacing: 6px;
             Text {
-                text: root.item.warning;
-                color: Theme.jet-100;
+                text: root.item.title;
+                color: Theme.jet-50;
+                font-family: "Segoe UI Variable Display";
+                font-size: 20px;
+                font-weight: 700;
+                wrap: word-wrap;
+            }
+            Text {
+                text: root.item.blurb;
+                color: Theme.jet-300;
                 font-size: 13px;
                 wrap: word-wrap;
+            }
+        }
+        Hairline {}
+        HorizontalLayout {
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                StationMark { mark: root.item.mark; size: 12px; }
+            }
+            Text {
+                text: root.item.state;
+                color: root.item.tone == 3 ? Theme.bad : Theme.jet-50;
+                font-size: 15px;
+                font-weight: 600;
+                horizontal-stretch: 1;
+                wrap: word-wrap;
+            }
+        }
+        if root.item.changed: Text {
+            text: "A program rewrote this fake file. Replant it to set the trap again.";
+            color: Theme.jet-200;
+            font-size: 13px;
+            wrap: word-wrap;
+        }
+        if root.item.location != "": VerticalLayout {
+            spacing: 4px;
+            Text { text: "Where it is"; color: Theme.jet-400; font-size: 12px; }
+            Text {
+                text: root.item.location;
+                color: Theme.jet-200;
+                font-family: Theme.mono;
+                font-size: 12px;
+                wrap: char-wrap;
+            }
+        }
+        if root.item.planted && root.checked != "": VerticalLayout {
+            spacing: 4px;
+            Text { text: "Last check"; color: Theme.jet-400; font-size: 12px; }
+            Text { text: root.checked; color: Theme.jet-200; font-size: 13px; wrap: word-wrap; }
+        }
+        if root.item.warning != "": HorizontalLayout {
+            spacing: 10px;
+            VerticalLayout {
+                alignment: start;
+                Icon { source: Icons.danger; tint: Theme.warn; size: 16px; }
+            }
+            Text {
+                text: root.item.warning;
+                color: Theme.jet-200;
+                font-size: 12px;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+            }
+        }
+        Hairline {}
+        HorizontalLayout {
+            spacing: 12px;
+            Text {
+                text: "Use this bait";
+                color: Theme.jet-100;
+                font-size: 14px;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
             }
             VerticalLayout {
                 alignment: center;
-                Button {
-                    label: "Add anyway";
-                    primary: true;
-                    clicked => {
-                        root.confirming = false;
-                        root.set-enabled(true);
-                    }
+                Toggle {
+                    on: root.item.enabled;
+                    accessible-label: "Use the " + root.item.title + " bait";
+                    clicked => { root.toggle(); }
                 }
             }
-            VerticalLayout {
-                alignment: center;
-                Button {
-                    label: "Cancel";
-                    clicked => { root.confirming = false; }
-                }
+        }
+        if root.item.planted: HorizontalLayout {
+            alignment: start;
+            Button {
+                label: "Replant";
+                primary: root.item.changed;
+                accessible-label: "Replant " + root.item.title;
+                clicked => { root.replant(); }
             }
         }
     }
@@ -1099,14 +1322,179 @@ component Page inherits Flickable {
     in property <image> icon;
     in property <string> title;
     in property <string> blurb;
+    property <int> focus-moves: Focus.moves;
+    property <length> gutter: self.width < 640px ? 24px : 44px;
     content-height: column.preferred-height;
+
+    // Tabbing to something off screen scrolls it into view.
+    changed focus-moves => {
+        if Focus.top < self.absolute-position.y {
+            self.content-y = min(0px, self.content-y + self.absolute-position.y - Focus.top + 24px);
+        } else if Focus.top + Focus.height > self.absolute-position.y + self.height {
+            self.content-y -= Focus.top + Focus.height - self.absolute-position.y - self.height + 24px;
+        }
+    }
+
     column := VerticalLayout {
         width: min(parent.width, Theme.content-width + 88px);
         x: (parent.width - self.width) / 2;
-        padding: 44px;
+        padding: root.gutter;
         padding-top: 36px;
         spacing: 16px;
         @children
+    }
+}
+
+// A setting: what it is on the left, its control on the right.
+component SettingRow inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> detail;
+    spacing: 14px;
+    padding-top: 12px;
+    padding-bottom: 12px;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 2px;
+        Text {
+            text: root.title;
+            color: Theme.jet-100;
+            font-size: 14px;
+            wrap: word-wrap;
+        }
+        if root.detail != "": Text {
+            text: root.detail;
+            color: Theme.jet-300;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        @children
+    }
+}
+
+// An empty list, said in words.
+component Empty inherits VerticalLayout {
+    in property <string> text;
+    padding-top: 12px;
+    padding-bottom: 16px;
+    Text {
+        text: root.text;
+        color: Theme.jet-300;
+        font-size: 13px;
+        wrap: word-wrap;
+    }
+}
+
+// The answer to something the user asked for. Floats, so nothing below moves.
+component Notice inherits Rectangle {
+    in property <string> text;
+    in property <int> tone;
+    callback dismiss;
+    height: row.preferred-height;
+    background: Theme.jet-800;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: self.tone == 1 ? Theme.good : self.tone == 3 ? Theme.bad : Theme.jet-600;
+    drop-shadow-offset-y: 6px;
+    drop-shadow-blur: 18px;
+    drop-shadow-color: #00000099;
+    accessible-role: AccessibleRole.text;
+    accessible-label: self.text;
+
+    row := HorizontalLayout {
+        padding: 12px;
+        padding-left: 16px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                source: root.tone == 1 ? Icons.check : root.tone == 3 ? Icons.danger : Icons.info;
+                tint: Theme.tone-color(root.tone);
+                size: 18px;
+            }
+        }
+        Text {
+            text: root.text;
+            color: Theme.jet-100;
+            font-size: 13px;
+            wrap: word-wrap;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                label: "Dismiss";
+                clicked => { root.dismiss(); }
+            }
+        }
+    }
+}
+
+// Asks before adding a bait that lives next to real data.
+component ConfirmBait inherits Rectangle {
+    in property <BaitRow> item;
+    callback add;
+    callback cancel;
+    background: #000000B3;
+    init => { cancel-button.focus(); }
+
+    TouchArea {}
+    FocusScope {
+        // Keeps Tab between the two buttons while the question is open.
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.cancel();
+                return accept;
+            }
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                if cancel-button.has-focus { add-button.focus(); } else { cancel-button.focus(); }
+                return accept;
+            }
+            return reject;
+        }
+        Rectangle {
+            width: min(440px, parent.width - 48px);
+            height: body.preferred-height;
+            background: Theme.jet-900;
+            border-radius: Theme.radius;
+            border-width: 1px;
+            border-color: Theme.warn;
+            body := VerticalLayout {
+                padding: 24px;
+                spacing: 12px;
+                Text {
+                    text: "Add the " + root.item.title + " bait?";
+                    color: Theme.jet-50;
+                    font-size: 17px;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: root.item.warning;
+                    color: Theme.jet-200;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    padding-top: 8px;
+                    spacing: 8px;
+                    alignment: end;
+                    cancel-button := Button {
+                        label: "Cancel";
+                        clicked => { root.cancel(); }
+                    }
+                    add-button := Button {
+                        label: "Add anyway";
+                        primary: true;
+                        clicked => { root.add(); }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1130,10 +1518,17 @@ export component AppWindow inherits Window {
     in property <string> alert-bait;
     in property <string> alert-title;
     in property <string> alert-detail;
-    // The newest program waiting for a decision, -1 when none.
-    in property <int> catch-id: -1;
+    // The newest program waiting for a decision; its id is -1 when none.
+    in property <CatchRow> caught: { id: -1 };
     in property <string> catch-title;
     in property <string> catch-detail;
+    in property <[PillarRow]> pillars;
+    // Empty unless Windows reports no working antivirus.
+    in property <string> av-warning;
+    in property <bool> testing;
+    // The answer to the last thing the user asked for; empty when none.
+    in-out property <string> notice;
+    in property <int> notice-tone;
     in property <int> waiting: 0;
     // History
     in property <bool> has-history;
@@ -1163,9 +1558,19 @@ export component AppWindow inherits Window {
     in property <int> apps-online;
     in property <int> apps-blocked;
     in-out property <string> apps-search;
+    // 0 all, 1 online, 2 cut off.
+    in-out property <int> apps-filter: 0;
     // Settings
     in property <bool> start-with-windows;
     in property <string> app-version;
+    in property <string> av-line;
+    in property <bool> has-agents;
+    in property <bool> agents-on;
+    in property <bool> agents-strict;
+    in property <[AgentRow]> agents;
+    in property <[BypassRow]> bypasses;
+    in property <bool> has-trusted;
+    in property <[TrustedRow]> trusted;
     // Window
     in property <bool> is-maximized;
 
@@ -1175,8 +1580,15 @@ export component AppWindow inherits Window {
     callback set-bait-enabled(string, bool);
     callback replant-bait(string);
     callback check-now();
-    // true: remove the program, false: let it run.
-    callback resolve-catch(int, bool);
+    // The second number is the action: 0 quarantine, 1 kill, 2 allow once, 3 trust.
+    callback resolve-catch(int, int);
+    callback run-safe-test();
+    callback filter-apps(int);
+    callback set-agents-enabled(bool);
+    callback set-agent-enabled(string, bool);
+    // true: strict.
+    callback set-agent-mode(bool);
+    callback revoke-trust(string, string);
     callback set-shield(bool);
     callback set-shield-list(string, bool);
     // true: unblock the site, false: block it again.
@@ -1192,6 +1604,10 @@ export component AppWindow inherits Window {
     callback minimize();
     callback close-window();
     callback resize(int);
+
+    in-out property <int> selected-bait: 0;
+    // Index of the bait whose warning is on screen, -1 when none.
+    in-out property <int> confirming-bait: -1;
 
     property <[string]> page-names: ["Home", "Baits", "History", "Network", "Apps", "Settings"];
 
@@ -1301,61 +1717,159 @@ export component AppWindow inherits Window {
                 clip: true;
 
                 if root.page == 0: Page {
-                    if root.catch-id >= 0: AlertBand {
-                        title: root.catch-title;
-                        detail: root.catch-detail;
-                        action: "Remove it";
-                        second-action: "Let it run";
-                        act => { root.resolve-catch(root.catch-id, true); }
-                        second => { root.resolve-catch(root.catch-id, false); }
-                    }
-                    if root.alert-bait != "": AlertBand {
-                        title: root.alert-title;
-                        detail: root.alert-detail;
-                        act => { root.replant-bait(root.alert-bait); }
-                    }
-
-                    // Where things stand, at a glance.
+                    // One slot for the verdict. A catch or a changed bait
+                    // takes it over instead of pushing the page down.
                     Rectangle {
                         background: Theme.jet-900;
                         border-radius: Theme.radius;
                         border-width: 1px;
-                        border-color: root.tone == 3 ? Theme.bad : Theme.jet-750;
-                        HorizontalLayout {
-                            padding: 24px;
-                            spacing: 20px;
-                            VerticalLayout {
-                                alignment: start;
-                                Rectangle {
-                                    width: 56px;
-                                    height: 56px;
-                                    border-radius: 14px;
-                                    background: Theme.jet-850;
-                                    border-width: 1px;
-                                    border-color: Theme.jet-750;
-                                    Icon {
-                                        source: root.tone == 1 ? Icons.shield-check : Icons.shield-warning;
-                                        tint: Theme.tone-color(root.tone);
-                                        size: 28px;
+                        border-color: root.tone == 3 ? Theme.bad : root.tone == 2 ? Theme.warn : Theme.jet-750;
+
+                        VerticalLayout {
+                            padding: 8px;
+                            HorizontalLayout {
+                                padding: 16px;
+                                spacing: 20px;
+                                VerticalLayout {
+                                    alignment: start;
+                                    Rectangle {
+                                        width: 56px;
+                                        height: 56px;
+                                        border-radius: 14px;
+                                        background: Theme.jet-850;
+                                        border-width: 1px;
+                                        border-color: Theme.jet-700;
+                                        Icon {
+                                            source: root.caught.id >= 0 ? Icons.danger : root.tone == 1 ? Icons.shield-check : Icons.shield-warning;
+                                            tint: Theme.tone-color(root.tone);
+                                            size: 30px;
+                                        }
+                                    }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 6px;
+                                    Text {
+                                        text: root.caught.id >= 0 ? root.catch-title : root.headline;
+                                        color: Theme.jet-50;
+                                        font-family: "Segoe UI Variable Display";
+                                        font-size: root.caught.id >= 0 ? 24px : 34px;
+                                        font-weight: 700;
+                                        wrap: word-wrap;
+                                    }
+                                    Text {
+                                        text: root.caught.id >= 0 ? root.catch-detail : root.detail;
+                                        color: root.caught.id >= 0 ? Theme.jet-200 : Theme.jet-300;
+                                        font-size: 14px;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                                if root.caught.id < 0 && root.pillars.length > 0: VerticalLayout {
+                                    alignment: center;
+                                    Button {
+                                        label: root.testing ? "Testing..." : "Run safe test";
+                                        enabled: !root.testing;
+                                        clicked => { root.run-safe-test(); }
                                     }
                                 }
                             }
+                            if root.caught.id >= 0: VerticalLayout {
+                                padding-left: 16px;
+                                padding-right: 16px;
+                                padding-bottom: 16px;
+                                spacing: 14px;
+                                Forensics { item: root.caught; }
+                                CatchActions {
+                                    item: root.caught;
+                                    act(action) => { root.resolve-catch(root.caught.id, action); }
+                                }
+                                if root.waiting > 1: Text {
+                                    text: (root.waiting - 1) + " more waiting in History.";
+                                    color: Theme.warn;
+                                    font-size: 13px;
+                                }
+                            }
+                            if root.alert-bait != "": VerticalLayout {
+                                padding-left: 16px;
+                                padding-right: 16px;
+                                padding-bottom: 12px;
+                                spacing: 12px;
+                                Hairline {}
+                                HorizontalLayout {
+                                    spacing: 14px;
+                                    VerticalLayout {
+                                        padding-top: 3px;
+                                        alignment: start;
+                                        StationMark { mark: 2; size: 12px; }
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 4px;
+                                        Text {
+                                            text: root.alert-title;
+                                            color: Theme.jet-50;
+                                            font-size: 14px;
+                                            font-weight: 600;
+                                            wrap: word-wrap;
+                                        }
+                                        Text {
+                                            text: root.alert-detail;
+                                            color: Theme.jet-300;
+                                            font-size: 13px;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Button {
+                                            label: "Replant";
+                                            primary: true;
+                                            clicked => { root.replant-bait(root.alert-bait); }
+                                        }
+                                    }
+                                }
+                            }
+                            if root.pillars.length > 0: Hairline {}
+                            if root.pillars.length > 0: HorizontalLayout {
+                                padding-top: 8px;
+                                spacing: 4px;
+                                for pillar[i] in root.pillars: PillarCell {
+                                    item: pillar;
+                                    compact: root.width < 1000px;
+                                    icon: i == 0 ? Icons.baits : i == 1 ? Icons.watch : i == 2 ? Icons.network : Icons.agents;
+                                    clicked => { root.page = pillar.page; }
+                                }
+                            }
+                        }
+                    }
+
+                    if root.av-warning != "": Rectangle {
+                        background: Theme.jet-900;
+                        border-radius: Theme.radius;
+                        border-width: 1px;
+                        border-color: Theme.warn;
+                        HorizontalLayout {
+                            padding: 16px;
+                            spacing: 14px;
+                            VerticalLayout {
+                                alignment: start;
+                                Icon { source: Icons.shield-warning; tint: Theme.warn; }
+                            }
                             VerticalLayout {
                                 horizontal-stretch: 1;
-                                alignment: center;
-                                spacing: 6px;
+                                spacing: 4px;
                                 Text {
-                                    text: root.headline;
+                                    text: root.av-warning;
                                     color: Theme.jet-50;
-                                    font-family: "Segoe UI Variable Display";
-                                    font-size: 30px;
-                                    font-weight: 700;
+                                    font-size: 14px;
+                                    font-weight: 600;
                                     wrap: word-wrap;
                                 }
                                 Text {
-                                    text: root.detail;
+                                    text: "Carbon stops info stealers by what they open and blocks bad sites. It does not scan for known malware like a full antivirus, so keep one turned on too.";
                                     color: Theme.jet-300;
-                                    font-size: 14px;
+                                    font-size: 13px;
                                     wrap: word-wrap;
                                 }
                             }
@@ -1370,7 +1884,7 @@ export component AppWindow inherits Window {
                     }
 
                     if root.modules.length > 0: Panel {
-                        title: "What is running";
+                        title: "What needs attention";
                         for module[i] in root.modules: ModuleLine {
                             item: module;
                             last: i == root.modules.length - 1;
@@ -1378,25 +1892,115 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                if root.page == 1: Page {
-                    PageHeader {
-                        icon: Icons.baits;
-                        title: "Baits";
-                        blurb: "Fake files that look like passwords, wallets and logins. Nothing on your PC uses them, so a program that opens one is up to no good. A bait for an app is only planted when that app is not installed.";
-                        VerticalLayout {
-                            alignment: start;
-                            Button {
-                                label: "Check now";
-                                clicked => { root.check-now(); }
+                // Baits: the list on the left, the chosen one on the right.
+                if root.page == 1: Rectangle {
+                    property <length> gutter: self.width < 640px ? 24px : 44px;
+                    VerticalLayout {
+                        width: min(parent.width, Theme.content-width + 88px);
+                        x: (parent.width - self.width) / 2;
+                        padding: parent.gutter;
+                        padding-top: 36px;
+                        padding-bottom: 24px;
+
+                        PageHeader {
+                            icon: Icons.baits;
+                            title: "Baits";
+                            blurb: "Fake passwords, wallets and logins that nothing on your PC uses. A program that opens one is up to no good.";
+                            VerticalLayout {
+                                alignment: start;
+                                Button {
+                                    label: "Check now";
+                                    clicked => { root.check-now(); }
+                                }
                             }
                         }
-                    }
-                    if !root.has-baits: Waiting {}
-                    if root.has-baits: Panel {
-                        for bait in root.baits: BaitItem {
-                            item: bait;
-                            set-enabled(on) => { root.set-bait-enabled(bait.id, on); }
-                            replant => { root.replant-bait(bait.id); }
+                        if !root.has-baits: VerticalLayout {
+                            alignment: start;
+                            vertical-stretch: 1;
+                            Waiting {}
+                        }
+                        if root.has-baits && root.baits.length == 0: VerticalLayout {
+                            alignment: start;
+                            vertical-stretch: 1;
+                            Empty { text: "The service has no baits to offer."; }
+                        }
+                        if root.has-baits && root.baits.length > 0: HorizontalLayout {
+                            vertical-stretch: 1;
+                            spacing: 16px;
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                background: Theme.jet-900;
+                                border-radius: Theme.radius;
+                                border-width: 1px;
+                                border-color: Theme.jet-750;
+                                clip: true;
+                                list := Flickable {
+                                    x: 1px;
+                                    y: 1px;
+                                    width: parent.width - 2px;
+                                    height: parent.height - 2px;
+                                    content-height: entries.preferred-height;
+                                    property <int> focus-moves: Focus.moves;
+                                    changed focus-moves => {
+                                        if Focus.top < self.absolute-position.y {
+                                            self.content-y = min(0px, self.content-y + self.absolute-position.y - Focus.top + 8px);
+                                        } else if Focus.top + Focus.height > self.absolute-position.y + self.height {
+                                            self.content-y -= Focus.top + Focus.height - self.absolute-position.y - self.height + 8px;
+                                        }
+                                    }
+                                    entries := VerticalLayout {
+                                        width: list.width;
+                                        alignment: start;
+                                        padding: 8px;
+                                        spacing: 2px;
+                                        for bait[i] in root.baits: VerticalLayout {
+                                            if bait.section != "": VerticalLayout {
+                                                padding-left: 12px;
+                                                padding-top: i == 0 ? 8px : 16px;
+                                                padding-bottom: 6px;
+                                                Text {
+                                                    text: bait.section;
+                                                    color: Theme.jet-400;
+                                                    font-size: 12px;
+                                                    font-weight: 600;
+                                                }
+                                            }
+                                            BaitEntry {
+                                                item: bait;
+                                                selected: i == root.selected-bait;
+                                                clicked => { root.selected-bait = i; }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            detail := Rectangle {
+                                width: min(380px, max(232px, (parent.width - 16px) * 0.54));
+                                background: Theme.jet-900;
+                                border-radius: Theme.radius;
+                                border-width: 1px;
+                                border-color: Theme.jet-750;
+                                clip: true;
+                                for bait[i] in root.baits: Rectangle {
+                                    width: i == root.selected-bait ? detail.width : 0px;
+                                    height: i == root.selected-bait ? detail.height : 0px;
+                                    x: 0px;
+                                    y: 0px;
+                                    if i == root.selected-bait: BaitDetail {
+                                        item: bait;
+                                        checked: root.round-when;
+                                        replant => { root.replant-bait(bait.id); }
+                                        toggle => {
+                                            if !bait.enabled && bait.warning != "" {
+                                                root.confirming-bait = i;
+                                            } else {
+                                                root.set-bait-enabled(bait.id, !bait.enabled);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1405,25 +2009,16 @@ export component AppWindow inherits Window {
                     PageHeader {
                         icon: Icons.history;
                         title: "History";
-                        blurb: "Every program Carbon caught opening a bait. Removed programs are kept in quarantine, so you can put them back.";
+                        blurb: "Every program Carbon caught opening a bait. Quarantined programs are kept, so you can put them back.";
                     }
                     if !root.has-history: Waiting {}
                     if root.has-history && root.history.length == 0: Panel {
-                        VerticalLayout {
-                            padding-top: 14px;
-                            padding-bottom: 14px;
-                            Text {
-                                text: "Nothing caught so far. When a program opens a bait, it shows up here.";
-                                color: Theme.jet-300;
-                                font-size: 14px;
-                                wrap: word-wrap;
-                            }
-                        }
+                        Empty { text: "Nothing caught so far. When a program opens a bait, it shows up here with what Carbon knows about it."; }
                     }
                     if root.has-history && root.history.length > 0: Panel {
                         for c in root.history: CatchItem {
                             item: c;
-                            resolve(remove) => { root.resolve-catch(c.id, remove); }
+                            act(action) => { root.resolve-catch(c.id, action); }
                         }
                     }
                 }
@@ -1560,6 +2155,8 @@ export component AppWindow inherits Window {
                                         color: Theme.jet-100;
                                         font-size: 13px;
                                         accessible-label: "Find an app";
+                                        selection-background-color: Theme.accent;
+                                        selection-foreground-color: Theme.jet-950;
                                         edited => { root.search-apps(self.text); }
                                     }
                                     if root.apps-search == "": Text {
@@ -1567,29 +2164,42 @@ export component AppWindow inherits Window {
                                         height: parent.height;
                                         vertical-alignment: center;
                                         text: "Find an app";
-                                        color: Theme.jet-500;
+                                        color: Theme.jet-400;
                                         font-size: 13px;
                                     }
                                 }
                             }
                         }
-                        Text {
-                            vertical-alignment: center;
-                            text: root.apps-online + " online now" + (root.apps-blocked > 0 ? " \u{00b7} " + root.apps-blocked + " cut off" : "");
-                            color: Theme.jet-300;
-                            font-size: 13px;
+                        Rectangle { horizontal-stretch: 1; }
+                        HorizontalLayout {
+                            spacing: 4px;
+                            for label[i] in ["All", "Online " + root.apps-online, "Cut off " + root.apps-blocked]: Pressable {
+                                accessible-role: radio-button;
+                                accessible-label: label;
+                                accessible-checkable: true;
+                                accessible-checked: root.apps-filter == i;
+                                height: 38px;
+                                width: chip.preferred-width + 24px;
+                                border-radius: 8px;
+                                border-width: 1px;
+                                border-color: root.apps-filter == i ? Theme.accent : Theme.jet-700;
+                                background: root.apps-filter == i ? Theme.accent-soft : self.has-hover ? Theme.jet-850 : transparent;
+                                chip := Text {
+                                    text: label;
+                                    color: root.apps-filter == i ? Theme.jet-50 : Theme.jet-300;
+                                    font-size: 13px;
+                                    font-weight: root.apps-filter == i ? 600 : 400;
+                                }
+                                clicked => {
+                                    root.apps-filter = i;
+                                    root.filter-apps(i);
+                                }
+                            }
                         }
                     }
                     if root.has-apps: Panel {
-                        if root.apps.length == 0: VerticalLayout {
-                            padding-top: 14px;
-                            padding-bottom: 14px;
-                            Text {
-                                text: root.apps-search == "" ? "No app has used the internet yet. They show up here as soon as they connect." : "No app matches that name.";
-                                color: Theme.jet-300;
-                                font-size: 14px;
-                                wrap: word-wrap;
-                            }
+                        if root.apps.length == 0: Empty {
+                            text: root.apps-search != "" ? "No app matches that search." : root.apps-filter == 1 ? "No app is online right now." : root.apps-filter == 2 ? "No app is cut off." : "No app has used the internet yet. They show up here as soon as they connect.";
                         }
                         for app in root.apps: AppItem {
                             item: app;
@@ -1605,70 +2215,199 @@ export component AppWindow inherits Window {
                         blurb: "Protection runs as a Windows service, with or without this window. Closing the window keeps Carbon in the tray, next to the clock.";
                     }
                     Panel {
-                        title: "This window";
-                        HorizontalLayout {
-                            padding-top: 6px;
-                            padding-bottom: 16px;
-                            spacing: 14px;
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                alignment: center;
-                                spacing: 2px;
-                                Text {
-                                    text: "Open in the tray when Windows starts";
-                                    color: Theme.jet-100;
-                                    font-size: 14px;
+                        title: "AI coding agents";
+                        note: "Coding assistants read many files, sometimes a bait. Carbon can let verified ones read it. They can never change or delete one.";
+                        if !root.has-agents: Empty { text: "Agent settings are not available from the service yet."; }
+                        if root.has-agents: SettingRow {
+                            title: "Allow verified AI coding agents";
+                            detail: root.agents-on ? "On. Every read that is let through is listed below." : "Off. An agent that opens a bait is caught like any program.";
+                            Toggle {
+                                on: root.agents-on;
+                                accessible-label: "Allow verified AI coding agents";
+                                clicked => { root.set-agents-enabled(!root.agents-on); }
+                            }
+                        }
+                        if root.has-agents: Hairline {}
+                        if root.has-agents: ResolverItem {
+                            item: { title: "Strict", blurb: "Wallet, browser and password database baits stay off limits.", chosen: root.agents-strict };
+                            clicked => { root.set-agent-mode(true); }
+                        }
+                        if root.has-agents: ResolverItem {
+                            item: { title: "Permissive", blurb: "Agents may read every bait. A thief hiding behind an agent is harder to catch.", chosen: !root.agents-strict };
+                            clicked => { root.set-agent-mode(false); }
+                        }
+                        if root.has-agents: Hairline {}
+                        if root.has-agents && root.agents.length == 0: Empty { text: "Carbon does not know any coding agent yet."; }
+                        for agent in root.agents: Rectangle {
+                            HorizontalLayout {
+                                padding-top: 12px;
+                                padding-bottom: 12px;
+                                spacing: 14px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 3px;
+                                    Text {
+                                        text: agent.name;
+                                        color: Theme.jet-100;
+                                        font-size: 14px;
+                                        font-weight: 600;
+                                        overflow: elide;
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        VerticalLayout {
+                                            alignment: center;
+                                            Icon {
+                                                source: agent.tone == 1 ? Icons.check : agent.tone == 2 ? Icons.shield-warning : Icons.info;
+                                                tint: agent.tone == 1 ? Theme.good : agent.tone == 2 ? Theme.warn : Theme.jet-400;
+                                                size: 14px;
+                                            }
+                                        }
+                                        Text {
+                                            text: agent.status;
+                                            color: Theme.jet-300;
+                                            font-size: 12px;
+                                            horizontal-stretch: 1;
+                                        }
+                                    }
+                                    if agent.path != "": Text {
+                                        text: agent.path;
+                                        color: Theme.jet-400;
+                                        font-size: 11px;
+                                        overflow: elide;
+                                    }
                                 }
-                                Text {
-                                    text: "So a catch shows up on screen the moment it happens.";
-                                    color: Theme.jet-300;
-                                    font-size: 12px;
-                                    wrap: word-wrap;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Toggle {
+                                        on: agent.enabled;
+                                        enabled: root.agents-on;
+                                        accessible-label: "Allow " + agent.name;
+                                        clicked => { root.set-agent-enabled(agent.id, !agent.enabled); }
+                                    }
                                 }
                             }
-                            VerticalLayout {
-                                alignment: center;
-                                Toggle {
-                                    on: root.start-with-windows;
-                                    accessible-label: "Open in the tray when Windows starts";
-                                    clicked => { root.set-start-with-windows(!root.start-with-windows); }
-                                }
+                            Hairline { y: parent.height - 1px; }
+                        }
+                        if root.has-agents: VerticalLayout {
+                            padding-top: 16px;
+                            Text {
+                                text: "Recent bypasses";
+                                color: Theme.jet-50;
+                                font-size: 13px;
+                                font-weight: 600;
+                            }
+                        }
+                        if root.has-agents && root.bypasses.length == 0: Empty { text: "No agent has been let through to a bait."; }
+                        for bypass in root.bypasses: VerticalLayout {
+                            padding-top: 8px;
+                            padding-bottom: 8px;
+                            spacing: 2px;
+                            Text {
+                                text: bypass.title;
+                                color: Theme.jet-100;
+                                font-size: 13px;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: bypass.detail;
+                                color: Theme.jet-400;
+                                font-size: 12px;
+                                wrap: word-wrap;
                             }
                         }
                     }
                     Panel {
-                        title: "About Carbon";
-                        HorizontalLayout {
-                            padding-top: 6px;
-                            padding-bottom: 16px;
-                            spacing: 14px;
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                alignment: center;
-                                spacing: 2px;
-                                Text {
-                                    text: "App " + root.app-version + " \u{00b7} " + root.service;
-                                    color: Theme.jet-100;
-                                    font-size: 14px;
+                        title: "Trusted programs";
+                        note: "Programs you let run. Carbon stops trusting one as soon as its file changes.";
+                        if !root.has-trusted: Empty { text: "Waiting for the Carbon service."; }
+                        if root.has-trusted && root.trusted.length == 0: Empty { text: "You have not trusted any program."; }
+                        for program in root.trusted: Rectangle {
+                            HorizontalLayout {
+                                padding-top: 12px;
+                                padding-bottom: 12px;
+                                spacing: 14px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 3px;
+                                    Text {
+                                        text: program.path;
+                                        color: Theme.jet-100;
+                                        font-size: 13px;
+                                        wrap: char-wrap;
+                                    }
+                                    Text {
+                                        text: program.detail;
+                                        color: Theme.jet-400;
+                                        font-size: 12px;
+                                        wrap: word-wrap;
+                                    }
                                 }
-                                Text {
-                                    text: "Free and open source under the GPL 3.0. Icons: Solar by 480 Design, CC BY 4.0.";
-                                    color: Theme.jet-300;
-                                    font-size: 12px;
-                                    wrap: word-wrap;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Button {
+                                        label: "Revoke";
+                                        accessible-label: "Stop trusting " + program.path;
+                                        clicked => { root.revoke-trust(program.path, program.sha256); }
+                                    }
                                 }
                             }
-                            VerticalLayout {
-                                alignment: center;
-                                Button {
-                                    label: "Open the logs";
-                                    clicked => { root.open-logs(); }
-                                }
+                            Hairline { y: parent.height - 1px; }
+                        }
+                    }
+                    Panel {
+                        title: "System and startup";
+                        SettingRow {
+                            title: "Open in the tray when Windows starts";
+                            detail: "So a catch shows up on screen the moment it happens.";
+                            Toggle {
+                                on: root.start-with-windows;
+                                accessible-label: "Open in the tray when Windows starts";
+                                clicked => { root.set-start-with-windows(!root.start-with-windows); }
+                            }
+                        }
+                        Hairline {}
+                        SettingRow {
+                            title: "Antivirus";
+                            detail: root.av-line;
+                        }
+                        Hairline {}
+                        SettingRow {
+                            title: "App " + root.app-version + " \u{00b7} " + root.service;
+                            detail: "Free and open source under the GPL 3.0. Icons: Solar by 480 Design, CC BY 4.0.";
+                            Button {
+                                label: "Open the logs";
+                                clicked => { root.open-logs(); }
                             }
                         }
                     }
                 }
+
+                if root.notice != "": Notice {
+                    width: min(560px, parent.width - 32px);
+                    x: (parent.width - self.width) / 2;
+                    y: parent.height - self.height - 16px;
+                    text: root.notice;
+                    tone: root.notice-tone;
+                    dismiss => { root.notice = ""; }
+                }
             }
+        }
+    }
+
+    for bait[i] in root.baits: Rectangle {
+        width: i == root.confirming-bait ? root.width : 0px;
+        height: i == root.confirming-bait ? root.height : 0px;
+        x: 0px;
+        y: 0px;
+        if i == root.confirming-bait: ConfirmBait {
+            item: bait;
+            add => {
+                root.confirming-bait = -1;
+                root.set-bait-enabled(bait.id, true);
+            }
+            cancel => { root.confirming-bait = -1; }
         }
     }
 
