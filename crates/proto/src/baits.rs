@@ -56,3 +56,16 @@ impl PlacementState {
         matches!(self, PlacementState::Armed)
     }
 }
+
+/// Exact breakdown of bait coverage so partial protection is always visible.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BaitCoverage {
+    pub configured: usize,
+    pub created: usize,
+    pub verified: usize,
+    pub indexed: usize,
+    pub monitored: usize,
+    pub changed: usize,
+    pub unavailable: usize,
+    pub checked_at: Option<u64>,
+}

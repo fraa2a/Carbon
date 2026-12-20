@@ -114,6 +114,20 @@ export type Snapshot = {
   shield: Shield | null;
   apps: AppRow[] | null;
 };
+export type LatencyBreakdown = {
+  event_to_identify_ms: number | null;
+  event_to_decision_ms: number | null;
+  event_to_freeze_ms: number | null;
+  event_to_isolate_ms: number | null;
+  event_to_forensics_ms: number | null;
+};
+export type TestCheck = {
+  id: string;
+  label: string;
+  outcome: "passed" | "failed" | "skipped";
+  detail?: string | null;
+  duration_ms?: number | null;
+};
 /** What the safe test saw. `null` means that step was not checked. */
 export type TestReport = {
   bait: string | null;
@@ -122,6 +136,14 @@ export type TestReport = {
   offline: boolean | null;
   site_blocked: boolean | null;
   problem: string | null;
+  offline_ipv6?: boolean | null;
+  offline_udp?: boolean | null;
+  quarantine_verified?: boolean | null;
+  restore_verified?: boolean | null;
+  events_lost?: number | null;
+  checked_at?: number | null;
+  latency?: LatencyBreakdown | null;
+  checks?: TestCheck[];
 };
 export type CatchAction = "allow" | "remove" | "kill" | "unfreeze_once";
 export type Request =

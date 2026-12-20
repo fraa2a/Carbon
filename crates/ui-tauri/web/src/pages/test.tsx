@@ -40,6 +40,17 @@ function stepsOf(report: TestReport | null, idle: Result): Step[] {
       "The site blocker refuses a harmful site",
       r ? [check(r.site_blocked)] : undefined,
     ),
+    ...(r && r.quarantine_verified !== undefined
+      ? [
+          step("antivirus", "Quarantine and restore integrity", [
+            check(
+              r.quarantine_verified === null || r.restore_verified === null
+                ? null
+                : Boolean(r.quarantine_verified && r.restore_verified),
+            ),
+          ]),
+        ]
+      : []),
   ];
 }
 
@@ -52,7 +63,15 @@ const words: Record<Result, string> = {
 };
 
 function verdict(report: TestReport) {
-  const seen = [report.frozen, report.offline, report.site_blocked];
+  const seen = [
+    report.frozen,
+    report.offline,
+    report.site_blocked,
+    ...(report.offline_ipv6 !== undefined ? [report.offline_ipv6] : []),
+    ...(report.offline_udp !== undefined ? [report.offline_udp] : []),
+    ...(report.quarantine_verified !== undefined ? [report.quarantine_verified] : []),
+    ...(report.restore_verified !== undefined ? [report.restore_verified] : []),
+  ];
   if (!report.bait) return "The test could not start";
   if (report.caught_in_ms === null) return "The fake thief got away";
   if (seen.includes(false)) return "Caught, but not everything worked";

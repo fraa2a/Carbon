@@ -26,19 +26,34 @@ pub struct BaitIndex {
     files: RwLock<HashMap<String, Arc<BaitHit>>>,
 }
 
+/// Result of rebuilding the kernel-path lookup index.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IndexReport {
+    pub total_input: usize,
+    pub indexed: usize,
+    pub unresolvable: usize,
+}
+
 impl BaitIndex {
     /// Replaces the whole index. `files` pairs each planted file with its
-    /// bait id and title.
-    pub fn replace(&self, files: Vec<(PathBuf, String, String)>) {
+    /// bait id and title. Returns how many files were indexed vs unresolvable.
+    pub fn replace(&self, files: Vec<(PathBuf, String, String)>) -> IndexReport {
+        let total_input = files.len();
         let mut devices = HashMap::new();
-        let map = files
+        let mut unresolvable = 0usize;
+        let map: HashMap<String, Arc<BaitHit>> = files
             .into_iter()
-            .filter_map(|(path, bait_id, title)| {
-                let key = kernel_path(&path, &mut devices)?.to_lowercase();
-                Some((key, Arc::new(BaitHit { bait_id, title, path })))
+            .filter_map(|(path, bait_id, title)| match kernel_path(&path, &mut devices) {
+                Some(key) => Some((key.to_lowercase(), Arc::new(BaitHit { bait_id, title, path }))),
+                None => {
+                    unresolvable += 1;
+                    None
+                }
             })
             .collect();
+        let indexed = map.len();
         *self.files.write().expect("bait index lock") = map;
+        IndexReport { total_input, indexed, unresolvable }
     }
 
     /// `kernel_path` must already be lowercase.

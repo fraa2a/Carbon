@@ -14,9 +14,8 @@ use ferrisetw::parser::{Parser, Pointer};
 use ferrisetw::provider::{EventFilter, Provider};
 use ferrisetw::trace::UserTrace;
 use ferrisetw::{EventRecord, SchemaLocator};
-use tokio::sync::mpsc::UnboundedSender;
 use windows::Win32::System::Diagnostics::Etw::{
-    CONTROLTRACE_HANDLE, ControlTraceW, EVENT_TRACE_CONTROL_STOP, EVENT_TRACE_PROPERTIES,
+    CONTROLTRACE_HANDLE, ControlTraceW, EVENT_TRACE_CONTROL_QUERY, EVENT_TRACE_CONTROL_STOP, EVENT_TRACE_PROPERTIES,
 };
 use windows::core::HSTRING;
 
@@ -44,6 +43,8 @@ pub struct Touch {
     pub hit: Arc<BaitHit>,
     /// It wrote, truncated, deleted or renamed the file, or opened it to.
     pub is_write_or_delete: bool,
+    /// Monotonic timestamp when the ETW callback received the event.
+    pub received_at: std::time::Instant,
 }
 
 /// Bait files that are open, by file object.
@@ -98,11 +99,57 @@ pub static EVENTS_SEEN: AtomicU64 = AtomicU64::new(0);
 /// Events whose file name could not be read.
 pub static EVENTS_UNREADABLE: AtomicU64 = AtomicU64::new(0);
 
+/// Snapshot of Windows ETW kernel session counters from `EVENT_TRACE_PROPERTIES`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EtwSessionStats {
+    pub active: bool,
+    pub events_lost: u32,
+    pub real_time_buffers_lost: u32,
+    pub log_buffers_lost: u32,
+    pub buffers_written: u32,
+}
+
+/// Queries live ETW session health directly from Windows via `ControlTraceW`.
+pub fn query_session_stats() -> EtwSessionStats {
+    #[repr(C)]
+    struct Block {
+        properties: EVENT_TRACE_PROPERTIES,
+        names: [u16; 1024],
+    }
+    let mut block = Block { properties: EVENT_TRACE_PROPERTIES::default(), names: [0; 1024] };
+    block.properties.Wnode.BufferSize = size_of::<Block>() as u32;
+    block.properties.LoggerNameOffset = size_of::<EVENT_TRACE_PROPERTIES>() as u32;
+    // SAFETY: `block` is a properly sized, zeroed EVENT_TRACE_PROPERTIES
+    // followed by room for the session name, as ControlTraceW requires.
+    let status = unsafe {
+        ControlTraceW(
+            CONTROLTRACE_HANDLE { Value: 0 },
+            &HSTRING::from(SESSION),
+            &mut block.properties,
+            EVENT_TRACE_CONTROL_QUERY,
+        )
+    };
+    if status.0 != 0 {
+        return EtwSessionStats { active: false, ..Default::default() };
+    }
+    EtwSessionStats {
+        active: true,
+        events_lost: block.properties.EventsLost,
+        real_time_buffers_lost: block.properties.RealTimeBuffersLost,
+        log_buffers_lost: block.properties.LogBuffersLost,
+        buffers_written: block.properties.BuffersWritten,
+    }
+}
+
 /// Starts the session. Dropping the returned trace stops it.
 ///
 /// `show`: development aid. Prints every file event whose path contains
 /// this text, of any event id, to see what Windows actually reports.
-pub fn start(index: Arc<BaitIndex>, sink: UnboundedSender<Touch>, show: Option<String>) -> anyhow::Result<UserTrace> {
+pub fn start(
+    index: Arc<BaitIndex>,
+    sink: impl Fn(Touch) + Send + Sync + 'static,
+    show: Option<String>,
+) -> anyhow::Result<UserTrace> {
     let own_pid = std::process::id();
     let mut provider = Provider::by_guid(KERNEL_FILE).any(KEYWORD_CREATE | KEYWORD_FILEIO | KEYWORD_WRITE);
     if show.is_none() {
@@ -142,7 +189,12 @@ pub fn start(index: Arc<BaitIndex>, sink: UnboundedSender<Touch>, show: Option<S
                     open_baits.opened(object, hit.clone(), changes);
                 }
                 if let Some(hit) = hit {
-                    let _ = sink.send(Touch { pid, hit, is_write_or_delete: changes });
+                    sink(Touch {
+                        pid,
+                        hit,
+                        is_write_or_delete: changes,
+                        received_at: std::time::Instant::now(),
+                    });
                 }
                 return;
             }
@@ -160,7 +212,12 @@ pub fn start(index: Arc<BaitIndex>, sink: UnboundedSender<Touch>, show: Option<S
                 if show.is_some() {
                     println!("event {id} pid {pid}: changed {}", hit.path.display());
                 }
-                let _ = sink.send(Touch { pid, hit, is_write_or_delete: true });
+                sink(Touch {
+                    pid,
+                    hit,
+                    is_write_or_delete: true,
+                    received_at: std::time::Instant::now(),
+                });
             }
         })
         .build();

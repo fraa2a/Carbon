@@ -23,11 +23,11 @@ mod status;
 
 pub use agents::{AgentBypassEvent, AgentInfo, AgentMode, AgentsInfo};
 pub use apps::AppInfo;
-pub use baits::{BaitCategory, BaitInfo, Placement, PlacementState};
+pub use baits::{BaitCategory, BaitCoverage, BaitInfo, Placement, PlacementState};
 pub use catches::{CatchAction, CatchInfo, CatchState, TrustedInfo};
 pub use shield::{BlockedSite, ShieldInfo, ShieldList, ShieldResolver, ShieldState};
 pub use framing::{FrameError, MAX_FRAME_BYTES, decode_frame, encode_frame};
-pub use selftest::TestReport;
+pub use selftest::{CheckOutcome, LatencyBreakdown, LatencySummary, TestCheck, TestReport};
 pub use status::{AvStatus, ModuleHealth, ModuleState, Protection, ServiceStatus};
 
 use serde::{Deserialize, Serialize};

@@ -1,5 +1,6 @@
 //! Every catch and every program the user trusts, saved in `catches.json`.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -61,12 +62,91 @@ pub struct Trusted {
     pub added_at: u64,
 }
 
+/// Compact crash-recovery journal entry appended before `process::freeze`.
+/// Keeps hot-path hold durability under 1 ms without rewriting the full history.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HoldWalEntry {
+    pub id: u64,
+    pub pid: u32,
+    pub started: u64,
+    pub path: String,
+    pub bait: String,
+    pub file: String,
+    pub at: u64,
+    pub windows_host: bool,
+    pub shared_runtime: bool,
+    pub test: bool,
+}
+
 impl CatchStore {
     pub fn load(path: &Path) -> anyhow::Result<Self> {
-        match std::fs::read(path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).with_context(|| format!("{} is damaged", path.display())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(CatchStore::default()),
-            Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
+        let mut store = match std::fs::read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).with_context(|| format!("{} is damaged", path.display()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => CatchStore::default(),
+            Err(e) => return Err(e).with_context(|| format!("cannot read {}", path.display())),
+        };
+        store.replay_hold_wal(&wal_path(path));
+        Ok(store)
+    }
+
+    pub fn append_hold_wal(store_path: &Path, entry: &HoldWalEntry) -> anyhow::Result<()> {
+        if let Some(dir) = store_path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let wal = wal_path(store_path);
+        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&wal)?;
+        let line = serde_json::to_string(entry)?;
+        writeln!(file, "{line}")?;
+        file.sync_all()?;
+        Ok(())
+    }
+
+    pub fn replay_hold_wal(&mut self, wal: &Path) {
+        let Ok(content) = std::fs::read_to_string(wal) else { return };
+        for line in content.lines().filter(|l| !l.trim().is_empty()) {
+            let Ok(entry) = serde_json::from_str::<HoldWalEntry>(line) else { continue };
+            if self.records.iter().any(|r| r.info.id == entry.id) {
+                continue;
+            }
+            if entry.id >= self.next_id {
+                self.next_id = entry.id + 1;
+            }
+            let process_name = Path::new(&entry.path)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| format!("Process {}", entry.pid));
+            self.records.push(Record {
+                info: CatchInfo {
+                    id: entry.id,
+                    at: entry.at,
+                    process: process_name,
+                    path: entry.path,
+                    pid: entry.pid,
+                    bait: entry.bait,
+                    file: entry.file,
+                    state: CatchState::Waiting,
+                    frozen: false,
+                    offline: false,
+                    note: None,
+                    parent_process: None,
+                    cmdline: None,
+                    sha256: None,
+                    signed: None,
+                    motw: None,
+                    is_shared_runtime: entry.shared_runtime,
+                    quarantined: false,
+                },
+                started: entry.started,
+                suspension_pending: true,
+                decision_pending: None,
+                windows_host: entry.windows_host,
+                shared_runtime: entry.shared_runtime,
+                filter_ids: Vec::new(),
+                quarantined: None,
+                sha256: None,
+                test: entry.test,
+                launcher: None,
+            });
         }
     }
 
@@ -80,7 +160,13 @@ impl CatchStore {
         serde_json::to_writer(&file, self)?;
         file.sync_all()?;
         drop(file);
-        std::fs::rename(&temp, path).with_context(|| format!("cannot write {}", path.display()))
+        std::fs::rename(&temp, path).with_context(|| format!("cannot write {}", path.display()))?;
+        let _ = std::fs::remove_file(wal_path(path));
+        Ok(())
+    }
+
+    pub fn has_trusted_path(&self, path: &Path) -> bool {
+        self.trusted.iter().any(|t| same_path(&t.path, path))
     }
 
     /// Trust always takes a matching hash: a file that cannot be read, or an
@@ -140,6 +226,10 @@ impl CatchStore {
 
 fn same_path(a: &Path, b: &Path) -> bool {
     a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
+}
+
+fn wal_path(store_path: &Path) -> PathBuf {
+    store_path.with_extension("wal")
 }
 
 #[cfg(test)]
