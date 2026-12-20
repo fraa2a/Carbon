@@ -10,10 +10,11 @@ mod connection;
 use std::sync::Arc;
 
 pub use carbon_proto::{
-    AgentBypassEvent, AgentInfo, AgentMode, AgentsInfo, AppInfo, AvStatus,
-    BaitCategory, BaitInfo, BlockedSite, CatchAction, CatchInfo, CatchState, ModuleHealth, ModuleState, Placement,
-    PlacementState, Protection, ProtoError, Request, Response, ServiceStatus, ShieldInfo, ShieldList, ShieldResolver,
-    ShieldState, TestReport, TrustedInfo,
+    AgentBypassEvent, AgentInfo, AgentMode, AgentsInfo, AppInfo, AvStatus, BaitCategory, BaitCoverage, BaitInfo,
+    BlockedSite, CatchAction, CatchInfo, CatchState, CheckOutcome, DnsMode, IncidentExplanation, IsolationState,
+    LatencyBreakdown, LatencySummary, ModuleHealth, ModuleState, Placement, PlacementState, Protection, ProtoError,
+    Request, Response, RiskLevel, ServiceStatus, ShieldInfo, ShieldList, ShieldResolver, ShieldState, TestCheck,
+    TestReport, TrustScope, TrustedInfo,
 };
 use tokio::sync::{mpsc, oneshot};
 

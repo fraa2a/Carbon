@@ -23,11 +23,13 @@ mod status;
 
 pub use agents::{AgentBypassEvent, AgentInfo, AgentMode, AgentsInfo};
 pub use apps::AppInfo;
-pub use baits::{BaitCategory, BaitInfo, Placement, PlacementState};
-pub use catches::{CatchAction, CatchInfo, CatchState, TrustedInfo};
-pub use shield::{BlockedSite, ShieldInfo, ShieldList, ShieldResolver, ShieldState};
+pub use baits::{BaitCategory, BaitCoverage, BaitInfo, Placement, PlacementState};
+pub use catches::{
+    CatchAction, CatchInfo, CatchState, IncidentExplanation, IsolationState, RiskLevel, TrustScope, TrustedInfo,
+};
+pub use shield::{BlockedSite, DnsMode, ShieldInfo, ShieldList, ShieldResolver, ShieldState};
 pub use framing::{FrameError, MAX_FRAME_BYTES, decode_frame, encode_frame};
-pub use selftest::TestReport;
+pub use selftest::{CheckOutcome, LatencyBreakdown, LatencySummary, TestCheck, TestReport};
 pub use status::{AvStatus, ModuleHealth, ModuleState, Protection, ServiceStatus};
 
 use serde::{Deserialize, Serialize};
@@ -81,6 +83,8 @@ pub enum Request {
     SetShieldList { id: String, enabled: bool },
     /// Chooses how allowed sites are looked up, by resolver id.
     SetShieldResolver { id: String },
+    /// Sets NetShield's encrypted DNS fallback policy (Compatible, Balanced, Strict).
+    SetShieldDnsMode { mode: DnsMode },
     /// Unblocks a site and everything under it (`allowed: true`), or takes
     /// it off the user's list again.
     SetSiteAllowed { domain: String, allowed: bool },
@@ -99,6 +103,14 @@ pub enum Request {
         path: String,
         #[serde(default)]
         sha256: Option<String>,
+    },
+    /// Revokes every stored trust entry at once.
+    RevokeAllTrust,
+    /// Resolves a waiting catch by trusting it with an explicit scope
+    /// (temporary, category-only, or permanent version).
+    TrustWithScope {
+        id: u64,
+        scope: TrustScope,
     },
     /// The AI coding agents Carbon knows and what they may read.
     GetAgents,

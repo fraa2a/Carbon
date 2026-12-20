@@ -17,6 +17,16 @@ export type Bait = {
   warning: string;
 };
 export type Fate = "waiting" | "quarantined" | "closed" | "trusted" | "allowed";
+export type IncidentExplanation = {
+  what_happened: string;
+  program: string;
+  data_at_risk: string;
+  actions_taken: string;
+  recommended_next: string;
+  observed_facts?: string[];
+  deductions?: string[];
+  timeline?: string[];
+};
 export type Entry = {
   id: number;
   at: number;
@@ -34,7 +44,11 @@ export type Entry = {
   signed: boolean | null;
   downloaded: boolean;
   shared: boolean;
+  isolation?: string;
+  risk_level?: string;
+  explanation?: IncidentExplanation | null;
 };
+export type DnsMode = "compatible" | "balanced" | "strict";
 export type Shield = {
   on: boolean;
   state: string;
@@ -56,6 +70,7 @@ export type Shield = {
     blurb: string;
     chosen: boolean;
   }>;
+  dns_mode?: DnsMode;
 };
 export type AppRow = {
   path: string;
@@ -114,6 +129,20 @@ export type Snapshot = {
   shield: Shield | null;
   apps: AppRow[] | null;
 };
+export type LatencyBreakdown = {
+  event_to_identify_ms: number | null;
+  event_to_decision_ms: number | null;
+  event_to_freeze_ms: number | null;
+  event_to_isolate_ms: number | null;
+  event_to_forensics_ms: number | null;
+};
+export type TestCheck = {
+  id: string;
+  label: string;
+  outcome: "passed" | "failed" | "skipped";
+  detail?: string | null;
+  duration_ms?: number | null;
+};
 /** What the safe test saw. `null` means that step was not checked. */
 export type TestReport = {
   bait: string | null;
@@ -122,6 +151,14 @@ export type TestReport = {
   offline: boolean | null;
   site_blocked: boolean | null;
   problem: string | null;
+  offline_ipv6?: boolean | null;
+  offline_udp?: boolean | null;
+  quarantine_verified?: boolean | null;
+  restore_verified?: boolean | null;
+  events_lost?: number | null;
+  checked_at?: number | null;
+  latency?: LatencyBreakdown | null;
+  checks?: TestCheck[];
 };
 export type CatchAction = "allow" | "remove" | "kill" | "unfreeze_once";
 export type Request =
@@ -138,6 +175,8 @@ export type Request =
     }
   | { type: "set_agent_mode"; mode: "strict" | "permissive" }
   | { type: "replant_bait" | "set_shield_resolver"; id: string }
+  | { type: "set_shield_dns_mode"; mode: DnsMode }
+  | { type: "revoke_all_trust" }
   | { type: "resolve_catch"; id: number; action: CatchAction }
   | { type: "forget_catch" | "delete_quarantined"; id: number }
   | { type: "set_app_blocked"; path: string; blocked: boolean }

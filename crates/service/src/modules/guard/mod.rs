@@ -10,11 +10,15 @@
 //! decides, and coding agents may read some baits (see [`agents`]).
 
 mod agents;
+mod cache;
+pub mod correlation;
+pub mod metrics;
 mod provenance;
-mod quarantine;
-mod store;
+pub(crate) mod quarantine;
+pub mod queue;
+pub(crate) mod store;
 mod trust;
-mod watch;
+pub(crate) mod watch;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -22,7 +26,8 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
 use carbon_proto::{
-    AgentBypassEvent, CatchAction, CatchInfo, CatchState, Event, ModuleState, Outcome, ProtoError, Request, Response,
+    AgentBypassEvent, CatchAction, CatchInfo, CatchState, Event, IsolationState, ModuleState, Outcome, ProtoError,
+    Request, Response, TrustScope,
 };
 use ferrisetw::trace::UserTrace;
 
@@ -33,7 +38,7 @@ use crate::system::firewall;
 use crate::system::process::{self, ProcessRef};
 use agents::{Agents, Bypass};
 use provenance::{Ancestor, ProcessFacts};
-use store::{CatchStore, Record, Trusted};
+use store::{CatchStore, HoldWalEntry, Record, Trusted};
 use trust::{Rules, Verdict};
 
 pub use watch::Touch;
@@ -56,6 +61,11 @@ struct Shared {
     /// Kept alive while the service runs; dropping it stops the session.
     trace: Mutex<Option<UserTrace>>,
     health: Mutex<Option<ModuleState>>,
+    metrics: metrics::MetricsBook,
+    queue: queue::TouchQueue,
+    hash_cache: cache::HashCache,
+    correlation: correlation::CorrelationEngine,
+    in_flight: Mutex<HashSet<u32>>,
 }
 
 struct State {
@@ -99,8 +109,22 @@ impl Module for Guard {
         }
         store.save(&store_path())?;
         *self.shared.view.lock().expect("guard view") = store.infos();
-        let (sink, mut touches) = tokio::sync::mpsc::unbounded_channel::<Touch>();
-        let trace = watch::start(context.bait_index.clone(), sink, None);
+        let queue_for_etw = self.shared.queue.clone();
+        let (behavior_tx, mut behavior_rx) = tokio::sync::mpsc::channel::<watch::BehaviorTouch>(1024);
+        let behavior_tx_recovery = behavior_tx.clone();
+        let behavior_sink: Arc<dyn Fn(watch::BehaviorTouch) + Send + Sync> = Arc::new(move |bt| {
+            let _ = behavior_tx.try_send(bt);
+        });
+        let trace = watch::start(
+            context.bait_index.clone(),
+            move |touch| {
+                let _ = queue_for_etw.push(touch);
+            },
+            Some(behavior_sink),
+            None,
+        );
+        let bait_index = context.bait_index.clone();
+        let status_hub = context.status.clone();
         *self.shared.state.lock().expect("guard lock") = Some(State {
             store,
             rules: Rules::from_env(),
@@ -132,12 +156,129 @@ impl Module for Guard {
         let shared = self.shared.clone();
         tokio::task::spawn_blocking(move || shared.detect_agents());
 
+        // Bounded concurrent workers (up to 4 independent PIDs) draining the priority queue.
         let shared = self.shared.clone();
         tokio::spawn(async move {
-            while let Some(touch) = touches.recv().await {
-                let shared = shared.clone();
-                // Freezing and firewall calls block briefly; keep them off the runtime.
-                let _ = tokio::task::spawn_blocking(move || shared.on_touch(touch)).await;
+            let permits = Arc::new(tokio::sync::Semaphore::new(4));
+            while let Some(touch) = shared.queue.pop().await {
+                if shared.stopping.load(std::sync::atomic::Ordering::Acquire) {
+                    break;
+                }
+                let Ok(permit) = permits.clone().acquire_owned().await else {
+                    break;
+                };
+                let shared_worker = shared.clone();
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    let pid = touch.pid;
+                    // Serialize same-PID touches while letting distinct PIDs run concurrently.
+                    let claimed = shared_worker.in_flight.lock().expect("in_flight lock").insert(pid);
+                    if !claimed {
+                        let _ = shared_worker.queue.push(touch);
+                        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+                        return;
+                    }
+                    let shared_blocking = shared_worker.clone();
+                    let result = tokio::task::spawn_blocking(move || shared_blocking.on_touch(touch)).await;
+                    shared_worker.in_flight.lock().expect("in_flight lock").remove(&pid);
+                    if let Err(e) = result {
+                        tracing::error!(pid, "guard worker failed: {e}");
+                    }
+                });
+            }
+        });
+
+        // Live behavioral sensor consumer: correlates non-bait sensitive accesses
+        // (browsers, wallets, password managers, dev secrets, staging, persistence)
+        // and escalates to reversible containment on HighConfidence.
+        let shared_behavior = self.shared.clone();
+        tokio::spawn(async move {
+            let mut seen_signals: HashSet<(u32, correlation::SignalCategory)> = HashSet::new();
+            while let Some(bt) = behavior_rx.recv().await {
+                if shared_behavior.stopping.load(std::sync::atomic::Ordering::Acquire) {
+                    break;
+                }
+                if seen_signals.len() >= 4096 {
+                    seen_signals.clear();
+                }
+                if !seen_signals.insert((bt.pid, bt.category)) {
+                    continue;
+                }
+                let sb = shared_behavior.clone();
+                let _ = tokio::task::spawn_blocking(move || sb.on_behavior_touch(bt)).await;
+            }
+        });
+
+        // Continuous ETW and queue health surveillance with automatic recovery.
+        let shared = self.shared.clone();
+        tokio::spawn(async move {
+            let mut last_etw_lost: u64 = 0;
+            let mut last_queue_dropped: u64 = 0;
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
+            interval.tick().await;
+            while !shared.stopping.load(std::sync::atomic::Ordering::Acquire) {
+                interval.tick().await;
+                if shared.stopping.load(std::sync::atomic::Ordering::Acquire) {
+                    break;
+                }
+                let etw = watch::query_session_stats();
+                let q = shared.queue.stats();
+                let total_etw_lost = u64::from(etw.events_lost)
+                    + u64::from(etw.real_time_buffers_lost)
+                    + u64::from(etw.log_buffers_lost);
+                let delta_etw = total_etw_lost.saturating_sub(last_etw_lost);
+                let delta_q = q.dropped.saturating_sub(last_queue_dropped);
+                last_etw_lost = total_etw_lost;
+                last_queue_dropped = q.dropped;
+                shared.metrics.add_events_lost(delta_etw + delta_q);
+
+                let has_trace = shared.trace.lock().expect("guard trace").is_some();
+                let next_health = if has_trace && !etw.active {
+                    tracing::warn!("ETW file watch session became inactive; attempting automatic recovery");
+                    let queue_retry = shared.queue.clone();
+                    let btx_retry = behavior_tx_recovery.clone();
+                    let bsink_retry: Arc<dyn Fn(watch::BehaviorTouch) + Send + Sync> = Arc::new(move |bt| {
+                        let _ = btx_retry.try_send(bt);
+                    });
+                    let idx = bait_index.clone();
+                    match watch::start(idx, move |touch| { let _ = queue_retry.push(touch); }, Some(bsink_retry), None) {
+                        Ok(new_trace) => {
+                            *shared.trace.lock().expect("guard trace") = Some(new_trace);
+                            tracing::info!("ETW file watch session recovered automatically");
+                            Some(ModuleState::Running)
+                        }
+                        Err(e) => {
+                            tracing::error!("ETW automatic recovery failed: {e:#}");
+                            Some(ModuleState::Degraded {
+                                reason: "File sensor stopped and recovery failed. Restart service.".into(),
+                            })
+                        }
+                    }
+                } else if delta_etw > 0 || delta_q > 0 {
+                    Some(ModuleState::Degraded {
+                        reason: format!(
+                            "Protection degraded under load: {} ETW events lost, {} queued events dropped.",
+                            total_etw_lost, q.dropped
+                        ),
+                    })
+                } else {
+                    None
+                };
+
+                if let Some(new_state) = next_health {
+                    let changed = {
+                        let mut slot = shared.health.lock().expect("guard health");
+                        if slot.as_ref() != Some(&new_state) {
+                            *slot = Some(new_state);
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if changed {
+                        status_hub.publish_if_changed();
+                    }
+                }
             }
         });
         Ok(())
@@ -154,6 +295,7 @@ impl Module for Guard {
 
     fn stop(&self) {
         self.shared.stopping.store(true, std::sync::atomic::Ordering::Release);
+        self.shared.queue.close();
         drop(self.shared.trace.lock().expect("guard trace").take());
         let _decision = self.shared.decisions.lock().expect("decision gate");
         let mut slot = self.shared.state.lock().expect("guard writer");
@@ -224,6 +366,16 @@ impl Module for Guard {
             }),
             Request::RevokeTrust { path, sha256 } => Box::pin(async move {
                 tokio::task::spawn_blocking(move || shared.revoke(&path, sha256.as_deref()))
+                    .await
+                    .unwrap_or_else(|e| Outcome::Error(ProtoError::Internal(e.to_string())))
+            }),
+            Request::RevokeAllTrust => Box::pin(async move {
+                tokio::task::spawn_blocking(move || shared.revoke_all())
+                    .await
+                    .unwrap_or_else(|e| Outcome::Error(ProtoError::Internal(e.to_string())))
+            }),
+            Request::TrustWithScope { id, scope } => Box::pin(async move {
+                tokio::task::spawn_blocking(move || shared.resolve_with_scope(id, scope))
                     .await
                     .unwrap_or_else(|e| Outcome::Error(ProtoError::Internal(e.to_string())))
             }),
@@ -298,7 +450,9 @@ impl Shared {
         if self.stopping.load(std::sync::atomic::Ordering::Acquire) {
             return;
         }
+        let mut tracker = metrics::LatencyTracker::from_received(touch.received_at);
 
+        // === Phase 1: Immediate identification, fast decision, WAL checkpoint, and containment ===
         let Some(process) = process::identify(touch.pid) else {
             tracing::warn!(
                 pid = touch.pid,
@@ -307,111 +461,268 @@ impl Shared {
             );
             return;
         };
-        if self
-            .state
-            .lock()
-            .expect("guard writer")
-            .as_ref()
-            .is_none_or(|s| s.caught.contains_key(&process))
-        {
-            return;
-        }
-        let path = process::image_path(touch.pid);
-        let sha256 = path.as_deref().and_then(file_sha256);
-        let mut guard = self.state.lock().expect("guard writer");
-        let Some(state) = guard.as_mut() else { return };
-        if self.stopping.load(std::sync::atomic::Ordering::Acquire) || process::identify(touch.pid) != Some(process) {
-            return;
-        }
-        if let Some(id) = state.caught.get(&process) {
-            tracing::debug!(pid = touch.pid, catch = id, "already caught");
-            return;
-        }
+        tracker.mark_identified();
 
+        let path = process::image_path(touch.pid);
         let read = (process, touch.hit.path.clone());
-        if !touch.is_write_or_delete && state.bypassed.contains(&read) {
-            return;
-        }
-        let trusted = path
-            .as_deref()
-            .is_some_and(|p| state.store.is_trusted(p, sha256.as_deref()));
-        let (windows_host, shared_runtime) = match state.rules.judge(touch.pid, path.as_deref(), trusted) {
-            Verdict::Ignore(reason) => {
-                tracing::info!(pid = touch.pid, path = ?path, bait = touch.hit.bait_id, "bait opened, ignored: {reason}");
+
+        // Fast pre-check: avoid hashing or forensics when already caught, bypassed, or not in trusted list.
+        let (needs_hash, agents_enabled) = {
+            let guard = self.state.lock().expect("guard writer");
+            let Some(state) = guard.as_ref() else { return };
+            if state.caught.contains_key(&process) {
                 return;
             }
-            Verdict::Act { windows_host, shared_runtime } => (windows_host, shared_runtime),
+            if !touch.is_write_or_delete && state.bypassed.contains(&read) {
+                return;
+            }
+            let needs_hash = path.as_deref().is_some_and(|p| state.store.has_trusted_path(p));
+            (needs_hash, state.agents.config.enabled && !touch.is_write_or_delete)
         };
 
-        let facts = provenance::collect(process, path.clone(), sha256.clone());
-        if let Some(bypass) = state.bypass(&facts, &touch) {
-            if state.bypassed.len() >= 4096 {
-                state.bypassed.clear();
+        // Only hash before containment when this executable path is actually in the trusted list.
+        let fast_sha256 = if needs_hash {
+            path.as_deref().and_then(|p| self.hash_cache.sha256(p))
+        } else {
+            None
+        };
+
+        // Only collect early provenance when AI coding agent read-only bypass is active.
+        let early_facts = if agents_enabled {
+            Some(provenance::collect(process, path.clone(), fast_sha256.clone()))
+        } else {
+            None
+        };
+
+        let (id, windows_host, shared_runtime, test, mut notes) = {
+            let mut guard = self.state.lock().expect("guard writer");
+            let Some(state) = guard.as_mut() else { return };
+            if self.stopping.load(std::sync::atomic::Ordering::Acquire) || process::identify(touch.pid) != Some(process) {
+                return;
             }
-            state.bypassed.insert(read);
-            state.record_bypass(bypass, &facts, &touch);
-            return;
+            if let Some(id) = state.caught.get(&process) {
+                tracing::debug!(pid = touch.pid, catch = id, "already caught");
+                return;
+            }
+            if !touch.is_write_or_delete && state.bypassed.contains(&read) {
+                return;
+            }
+            let trusted = path.as_deref().is_some_and(|p| {
+                let (signed, motw) = early_facts
+                    .as_ref()
+                    .map(|f| (f.signed, f.motw))
+                    .unwrap_or((None, None));
+                state.store.is_trusted_contextual(
+                    p,
+                    fast_sha256.as_deref(),
+                    signed,
+                    motw,
+                    Some(&touch.hit.bait_id),
+                    unix_now(),
+                )
+            });
+            let (windows_host, shared_runtime) = match state.rules.judge(touch.pid, path.as_deref(), trusted) {
+                Verdict::Ignore(reason) => {
+                    tracing::info!(pid = touch.pid, path = ?path, bait = touch.hit.bait_id, "bait opened, ignored: {reason}");
+                    return;
+                }
+                Verdict::Act { windows_host, shared_runtime } => (windows_host, shared_runtime),
+            };
+            if let Some(facts) = &early_facts
+                && let Some(bypass) = state.bypass(facts, &touch)
+            {
+                if state.bypassed.len() >= 4096 {
+                    state.bypassed.clear();
+                }
+                state.bypassed.insert(read);
+                state.record_bypass(bypass, facts, &touch);
+                return;
+            }
+
+            let id = state.store.next_id;
+            state.store.next_id += 1;
+            let test = path.as_deref().is_some_and(|p| state.context.test.is_program(p));
+            // Reserve caught slot immediately so concurrent touches for this PID short-circuit.
+            state.caught.insert(process, id);
+            (id, windows_host, shared_runtime, test, Vec::new())
+        };
+        tracker.mark_decided();
+
+        let at = unix_now();
+        let path_str = path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+        // Minimal durable WAL entry (< 1 ms) before acquiring the suspension hold.
+        let wal_ok = CatchStore::append_hold_wal(
+            &store_path(),
+            &HoldWalEntry {
+                id,
+                pid: touch.pid,
+                started: process.started,
+                path: path_str.clone(),
+                bait: touch.hit.title.clone(),
+                file: touch.hit.path.display().to_string(),
+                at,
+                windows_host,
+                shared_runtime,
+                test,
+            },
+        );
+        let mut frozen = false;
+        match wal_ok {
+            Err(e) => notes.push(format!("Cannot checkpoint the hold: {e:#}.")),
+            Ok(()) => match process::freeze(process) {
+                Ok(true) => {
+                    frozen = true;
+                    tracker.mark_frozen();
+                }
+                Ok(false) => notes.push("Program closed before Carbon could pause it.".into()),
+                Err(e) => notes.push(format!("Cannot pause the program: {e:#}.")),
+            },
         }
-        let mut notes = Vec::new();
+
+        // Immediate network isolation while the process is already frozen, followed by independent WFP verification.
+        let mut filter_ids = Vec::new();
+        let mut isolation = IsolationState::NotRequested;
+        if let (Some(p), false) = (&path, windows_host || shared_runtime) {
+            match firewall::block(p, "Carbon: caught program") {
+                Ok(ids) => {
+                    filter_ids = ids;
+                    isolation = match firewall::verify_filters(&filter_ids) {
+                        Ok(v) => v.state(),
+                        Err(e) => {
+                            notes.push(format!("WFP filter verification failed: {e:#}."));
+                            IsolationState::Installed
+                        }
+                    };
+                    if matches!(isolation, IsolationState::Partial | IsolationState::Failed) {
+                        notes.push("Network isolation could not be fully verified in Windows Filtering Platform.".into());
+                    }
+                    tracker.mark_isolated();
+                }
+                Err(e) => {
+                    isolation = IsolationState::Failed;
+                    notes.push(format!("Cannot isolate network access: {e:#}."));
+                }
+            }
+        }
+
+        // === Phase 2: Subsequent forensics (off the containment critical path) ===
+        let sha256 = fast_sha256.or_else(|| path.as_deref().and_then(|p| self.hash_cache.sha256(p)));
+        let facts = early_facts.unwrap_or_else(|| provenance::collect(process, path.clone(), sha256.clone()));
+        tracker.mark_forensics();
+
+        // === Phase 3: Commit record, snapshot persistence, launcher freeze, and UI publish ===
+        let mut guard = self.state.lock().expect("guard writer");
+        let Some(state) = guard.as_mut() else {
+            if frozen {
+                let _ = process::resume(process);
+            }
+            let _ = firewall::unblock(&filter_ids);
+            return;
+        };
+
         let launcher = state.freeze_launcher(&facts, &mut notes);
-        let shared_runtime =
+        let genuine_shared_runtime =
             shared_runtime && facts.path.as_deref().is_some_and(|p| state.rules.is_genuine_runtime(p, facts.signed));
+        if genuine_shared_runtime {
+            tracing::warn!(pid = touch.pid, path = ?path, "a shared runtime opened a bait: it is frozen, but its file is never cut off or quarantined");
+            if !filter_ids.is_empty() {
+                let _ = firewall::unblock(&filter_ids);
+                filter_ids.clear();
+                isolation = IsolationState::NotRequested;
+            }
+        }
+
         let ProcessFacts { path, sha256, signed, motw, cmdline, parent_process, .. } = facts;
-        let id = state.store.next_id;
-        state.store.next_id += 1;
+        let cmdline = cmdline.map(|c| correlation::redact_cmdline(&c));
         let process_name = path
             .as_deref()
             .and_then(Path::file_name)
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| format!("Process {}", touch.pid));
+
+        let risk_level = self.correlation.record_signal(
+            process,
+            correlation::BehavioralSignal {
+                category: correlation::SignalCategory::BaitAccess,
+                detail: touch.hit.title.clone(),
+                observed_at: touch.received_at,
+                is_write: touch.is_write_or_delete,
+            },
+        );
+        if signed == Some(false) && motw == Some(true) {
+            self.correlation.record_signal(
+                process,
+                correlation::BehavioralSignal {
+                    category: correlation::SignalCategory::DownloadProvenance,
+                    detail: "unsigned internet download".into(),
+                    observed_at: touch.received_at,
+                    is_write: false,
+                },
+            );
+        }
+        if correlation::is_anomalous_genealogy(parent_process.as_deref(), path.as_deref()) {
+            self.correlation.record_signal(
+                process,
+                correlation::BehavioralSignal {
+                    category: correlation::SignalCategory::GenealogyAnomaly,
+                    detail: parent_process.clone().unwrap_or_default(),
+                    observed_at: touch.received_at,
+                    is_write: false,
+                },
+            );
+        }
+        let signals = self.correlation.signals_for(process);
+        let explanation = correlation::build_explanation(
+            &process_name,
+            path.as_deref(),
+            &touch.hit.title,
+            touch.is_write_or_delete,
+            frozen,
+            isolation,
+            signed,
+            motw,
+            parent_process.as_deref(),
+            risk_level,
+            &signals,
+        );
+
         let info = CatchInfo {
             id,
-            at: unix_now(),
+            at,
             process: process_name,
             path: path.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
             pid: touch.pid,
             bait: touch.hit.title.clone(),
             file: touch.hit.path.display().to_string(),
             state: CatchState::Waiting,
-            frozen: false,
-            offline: false,
+            frozen,
+            offline: matches!(isolation, IsolationState::Verified | IsolationState::ExperimentallyVerified | IsolationState::Installed),
             note: None,
             parent_process,
             cmdline,
             sha256: sha256.clone(),
             signed,
             motw,
-            is_shared_runtime: shared_runtime,
+            is_shared_runtime: genuine_shared_runtime,
             quarantined: false,
+            isolation,
+            risk_level,
+            explanation: Some(explanation),
         };
-        let test = path.as_deref().is_some_and(|p| state.context.test.is_program(p));
         state.store.records.push(Record {
             info,
             started: process.started,
-            suspension_pending: true,
+            suspension_pending: false,
             decision_pending: None,
             windows_host,
-            shared_runtime,
-            filter_ids: vec![],
+            shared_runtime: genuine_shared_runtime,
+            filter_ids,
             quarantined: None,
             sha256,
             test,
-            launcher: None,
+            launcher,
         });
-        // Never acquire a hold without a durable identity and intent.
-        let checkpoint = state.store.save(&store_path());
-        let record = state.store.records.last_mut().expect("new catch");
-        match checkpoint {
-            Err(e) => notes.push(format!("Cannot checkpoint the hold: {e:#}.")),
-            Ok(()) => match process::freeze(process) {
-                Ok(true) => record.info.frozen = true,
-                Ok(false) => notes.push("Program closed before Carbon could pause it.".into()),
-                Err(e) => notes.push(format!("Cannot pause the program: {e:#}.")),
-            },
-        }
-        record.suspension_pending = false;
-        let record = state.store.records.last_mut().expect("new catch");
-        record.launcher = launcher;
+
         if let Err(e) = state.store.save(&store_path()) {
             let record = state.store.records.last_mut().expect("new catch");
             if record.info.frozen {
@@ -425,24 +736,26 @@ impl Shared {
             }
             notes.push(format!("Cannot confirm hold on disk: {e:#}."));
         }
+
         let record = state.store.records.last_mut().expect("new catch");
-        if shared_runtime {
-            tracing::warn!(pid = touch.pid, path = ?path, "a shared runtime opened a bait: it is frozen, but its file is never cut off or quarantined");
-        }
-        if let (Some(path), false) = (&path, windows_host || shared_runtime) {
-            match firewall::block(path, "Carbon: caught program") {
-                Ok(ids) => record.filter_ids = ids,
-                Err(e) => notes.push(format!("Cannot isolate network access: {e:#}.")),
-            }
-        }
-        record.info.offline = !record.filter_ids.is_empty();
         record.info.note = (!notes.is_empty()).then(|| notes.join(" "));
-        tracing::warn!(catch = id, frozen = record.info.frozen, "program opened a bait");
+        let breakdown = tracker.breakdown();
+        self.metrics.record(breakdown.clone());
+        tracing::warn!(
+            catch = id,
+            frozen = record.info.frozen,
+            decision_ms = ?breakdown.event_to_decision_ms,
+            freeze_ms = ?breakdown.event_to_freeze_ms,
+            isolate_ms = ?breakdown.event_to_isolate_ms,
+            forensics_ms = ?breakdown.event_to_forensics_ms,
+            "program opened a bait"
+        );
         if test {
-            state.context.test.caught(record.info.clone());
+            state.context.test.caught(record.info.clone(), breakdown);
         }
-        state.caught.insert(process, id);
-        let _ = self.publish(state);
+        let catches = state.store.infos();
+        *self.view.lock().expect("guard view") = catches.clone();
+        let _ = state.context.events.send(Event::CatchesChanged { catches });
         let status = state.context.status.clone();
         drop(guard);
         status.publish_if_changed();
@@ -515,6 +828,10 @@ impl Shared {
                 path: PathBuf::from(&path),
                 sha256: record.sha256.clone(),
                 added_at: unix_now(),
+                scope: TrustScope::PermanentVersion,
+                expires_at: None,
+                signed: record.info.signed,
+                motw: record.info.motw,
             };
             if trusted.sha256.is_none() {
                 record.info.note = Some("Carbon could not read its file, so it is not trusted from now on.".into());
@@ -611,6 +928,127 @@ impl Shared {
         }
         state.publish_trusted();
         Outcome::Ok(Response::Trusted { trusted: state.store.trusted_infos() })
+    }
+
+    fn revoke_all(&self) -> Outcome {
+        let mut guard = self.state.lock().expect("guard lock");
+        let Some(state) = guard.as_mut() else {
+            return Outcome::Error(ProtoError::Internal("the guard is not running".into()));
+        };
+        state.store.revoke_all_trust();
+        let store = &state.store;
+        state.caught.retain(|_, id| store.records.iter().find(|r| r.info.id == *id).is_some_and(|r| r.info.state != CatchState::Allowed));
+        if let Err(e) = state.store.save(&store_path()) {
+            return Outcome::Error(ProtoError::Internal(format!("cannot save the change: {e:#}")));
+        }
+        state.publish_trusted();
+        Outcome::Ok(Response::Trusted { trusted: state.store.trusted_infos() })
+    }
+
+    fn resolve_with_scope(&self, id: u64, scope: TrustScope) -> Outcome {
+        let action = match scope {
+            TrustScope::Once | TrustScope::ThisRun => CatchAction::UnfreezeOnce,
+            TrustScope::Temporary { .. } | TrustScope::Category { .. } | TrustScope::PermanentVersion => CatchAction::Allow,
+        };
+        let outcome = self.resolve(id, action);
+        if matches!(outcome, Outcome::Ok(_))
+            && matches!(scope, TrustScope::Temporary { .. } | TrustScope::Category { .. })
+        {
+            let mut guard = self.state.lock().expect("guard lock");
+            if let Some(state) = guard.as_mut() {
+                if let Some(last) = state.store.trusted.last_mut() {
+                    if let TrustScope::Temporary { expires_at } = &scope {
+                        last.expires_at = Some(*expires_at);
+                    }
+                    last.scope = scope;
+                }
+                let _ = state.store.save(&store_path());
+                state.publish_trusted();
+            }
+        }
+        outcome
+    }
+
+    /// Processes a live non-bait sensitive path access from ETW.
+    /// Correlates across categories + provenance and triggers reversible
+    /// containment when RiskLevel reaches HighConfidence.
+    fn on_behavior_touch(&self, bt: watch::BehaviorTouch) {
+        if self.stopping.load(std::sync::atomic::Ordering::Acquire) {
+            return;
+        }
+        let Some(process) = process::identify(bt.pid) else { return };
+        let path = process::image_path(bt.pid);
+        {
+            let guard = self.state.lock().expect("guard lock");
+            let Some(state) = guard.as_ref() else { return };
+            if state.caught.contains_key(&process) {
+                return;
+            }
+            let trusted = path.as_deref().is_some_and(|p| {
+                let sha = state.store.has_trusted_path(p).then(|| self.hash_cache.sha256(p)).flatten();
+                state.store.is_trusted_contextual(p, sha.as_deref(), None, None, None, unix_now())
+            });
+            if matches!(state.rules.judge(bt.pid, path.as_deref(), trusted), Verdict::Ignore(_)) {
+                return;
+            }
+        }
+
+        let mut risk = self.correlation.record_signal(
+            process,
+            correlation::BehavioralSignal {
+                category: bt.category,
+                detail: bt.path.clone(),
+                observed_at: bt.received_at,
+                is_write: bt.is_write_or_delete,
+            },
+        );
+
+        // Enrich with provenance on first sensitive access so unsigned MOTW or
+        // anomalous genealogy correlates cleanly with sensitive data reads.
+        if risk >= carbon_proto::RiskLevel::Unusual {
+            let facts = provenance::collect(process, path.clone(), None);
+            if facts.signed == Some(false) && facts.motw == Some(true) {
+                risk = self.correlation.record_signal(
+                    process,
+                    correlation::BehavioralSignal {
+                        category: correlation::SignalCategory::DownloadProvenance,
+                        detail: "unsigned internet download".into(),
+                        observed_at: bt.received_at,
+                        is_write: false,
+                    },
+                );
+            }
+            if correlation::is_anomalous_genealogy(facts.parent_process.as_deref(), facts.path.as_deref()) {
+                risk = self.correlation.record_signal(
+                    process,
+                    correlation::BehavioralSignal {
+                        category: correlation::SignalCategory::GenealogyAnomaly,
+                        detail: facts.parent_process.unwrap_or_default(),
+                        observed_at: bt.received_at,
+                        is_write: false,
+                    },
+                );
+            }
+        }
+
+        if risk >= carbon_proto::RiskLevel::HighConfidence {
+            let hit = Arc::new(crate::modules::baits::index::BaitHit {
+                bait_id: "behavioral".into(),
+                title: format!("Behavioral detection: {}", bt.category.label()),
+                path: PathBuf::from(&bt.path),
+            });
+            tracing::warn!(
+                pid = bt.pid,
+                category = bt.category.label(),
+                "behavioral correlation reached HighConfidence; triggering containment"
+            );
+            self.on_touch(Touch {
+                pid: bt.pid,
+                hit,
+                is_write_or_delete: bt.is_write_or_delete,
+                received_at: bt.received_at,
+            });
+        }
     }
 }
 
@@ -926,7 +1364,7 @@ pub fn watch_only(
 ) -> anyhow::Result<()> {
     use std::sync::atomic::Ordering;
     let (sink, mut touches) = tokio::sync::mpsc::unbounded_channel::<Touch>();
-    let _trace = watch::start(index, sink, show.map(|s| s.to_lowercase()))?;
+    let _trace = watch::start(index, move |t| { let _ = sink.send(t); }, None, show.map(|s| s.to_lowercase()))?;
     let rules = Rules::from_env();
     println!("Watching. Open a bait file to see it here.");
     std::thread::spawn(move || {
@@ -1000,6 +1438,9 @@ mod tests {
                     motw: None,
                     is_shared_runtime: false,
                     quarantined: false,
+                    isolation: IsolationState::NotRequested,
+                    risk_level: carbon_proto::RiskLevel::Normal,
+                    explanation: None,
                 },
                 started: id + 10,
                 suspension_pending: false,

@@ -23,7 +23,8 @@ use std::time::Duration;
 
 use anyhow::Context;
 use carbon_proto::{
-    Event, ModuleState, Outcome, ProtoError, Request, Response, ShieldInfo, ShieldList, ShieldResolver, ShieldState,
+    DnsMode, Event, ModuleState, Outcome, ProtoError, Request, Response, ShieldInfo, ShieldList, ShieldResolver,
+    ShieldState,
 };
 use serde::{Deserialize, Serialize};
 
@@ -61,6 +62,7 @@ struct Settings {
     /// Lists the user turned on or off; the rest keep their default.
     lists: BTreeMap<String, bool>,
     resolver: String,
+    dns_mode: DnsMode,
     allowed: Vec<String>,
     blocked: Vec<String>,
     stats: Stats,
@@ -72,6 +74,7 @@ impl Default for Settings {
             enabled: true,
             lists: BTreeMap::new(),
             resolver: upstream::DEFAULT.to_owned(),
+            dns_mode: DnsMode::Balanced,
             allowed: Vec::new(),
             blocked: Vec::new(),
             stats: Stats::default(),
@@ -157,6 +160,7 @@ impl Module for Shield {
         filter.set_allowed(settings.allowed.clone());
         filter.set_blocked(settings.blocked.clone());
         let upstream = Arc::new(Upstream::new(resolver)?);
+        upstream.set_mode(settings.dns_mode);
         let changed = Arc::new(AtomicBool::new(false));
         let downloads = reqwest::Client::builder()
             .timeout(Duration::from_secs(120))
@@ -328,6 +332,15 @@ impl Module for Shield {
                     return Outcome::Error(ProtoError::Internal(e.to_string()));
                 }
                 shared.with(|inner| inner.upstream.choose(spec));
+                forget_cached_answers().await;
+                shared.publish();
+                shared.info_outcome()
+            }),
+            Request::SetShieldDnsMode { mode } => Box::pin(async move {
+                if let Err(e) = shared.change(|settings| settings.dns_mode = mode) {
+                    return Outcome::Error(ProtoError::Internal(e.to_string()));
+                }
+                shared.with(|inner| inner.upstream.set_mode(mode));
                 forget_cached_answers().await;
                 shared.publish();
                 shared.info_outcome()
@@ -631,6 +644,7 @@ fn info(inner: &Inner) -> ShieldInfo {
         recent,
         allowed: inner.settings.allowed.clone(),
         blocked: inner.settings.blocked.clone(),
+        dns_mode: inner.settings.dns_mode,
     }
 }
 

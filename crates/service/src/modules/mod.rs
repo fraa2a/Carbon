@@ -15,6 +15,7 @@ use crate::status::StatusHub;
 pub mod apps;
 pub mod baits;
 pub mod guard;
+pub mod integrity;
 pub mod link;
 pub mod selftest;
 pub mod shield;
@@ -87,6 +88,7 @@ pub fn all() -> Vec<Arc<dyn Module>> {
         Arc::new(shield::Shield::default()),
         Arc::new(apps::Apps::default()),
         Arc::new(selftest::SelfTest::default()),
+        Arc::new(integrity::Integrity::default()),
         Arc::new(link::FrontEndLink::default()),
     ]
 }

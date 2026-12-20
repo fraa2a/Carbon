@@ -105,7 +105,26 @@ export function History({ s, actions }: ViewProps) {
       <div className="card log">
         {tab === "trusted" ? (
           trusted.length ? (
-            <ul className="rows">
+            <>
+              {trusted.length > 1 && (
+                <div className="row-actions" style={{ padding: "8px 16px", display: "flex", justifyContent: "flex-end" }}>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={actions.busy("trust:all")}
+                    onClick={() =>
+                      void actions.send(
+                        "trust:all",
+                        { type: "revoke_all_trust" },
+                        "All trust revoked",
+                      )
+                    }
+                  >
+                    Revoke all
+                  </Button>
+                </div>
+              )}
+              <ul className="rows">
               {programs.shown.map((program) => (
                 <li key={program.path + program.sha256}>
                   <ProgramIcon src={programOf(program.path).icon} />
@@ -137,7 +156,8 @@ export function History({ s, actions }: ViewProps) {
                   </Button>
                 </li>
               ))}
-            </ul>
+              </ul>
+            </>
           ) : (
             <Empty icon="trust" title="No trusted programs">
               A program you choose to trust is never stopped again.

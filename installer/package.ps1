@@ -1,7 +1,9 @@
-# Builds the standard Windows installer (Carbon-Setup-<version>-x64.exe) and its .sha256 sidecar.
+# Builds the standard Windows installer (Carbon-Setup-<version>-x64.exe), its .sha256 sidecar,
+# and Carbon-Update-Manifest.json.
 # Requires NSIS (makensis) on PATH or in C:\Program Files (x86)\NSIS\makensis.exe.
-param([switch]$RequireSigned)
+param([switch]$RequireSigned, [switch]$OfficialRelease)
 $ErrorActionPreference = 'Stop'
+if ($OfficialRelease) { $RequireSigned = $true }
 $root = Split-Path $PSScriptRoot -Parent
 $web = Join-Path $root 'crates\ui-tauri\web'
 
@@ -59,7 +61,30 @@ if ($RequireSigned) {
     }
 }
 
-$hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $outFile).Hash
+$hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $outFile).Hash.ToLowerInvariant()
 "$hash  $(Split-Path $outFile -Leaf)" | Set-Content -Encoding Ascii -Path "$outFile.sha256"
+
+$nowUnix = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+$expiresUnix = [DateTimeOffset]::UtcNow.AddDays(90).ToUnixTimeSeconds()
+$gitCommit = (git -C $root rev-parse --short HEAD 2>$null)
+$sig = Get-AuthenticodeSignature -LiteralPath $outFile
+$publisher = if ($sig.Status -eq 'Valid' -and $sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { $null }
+$manifest = [ordered]@{
+    version            = $version
+    min_version        = $version
+    published_at       = $nowUnix
+    expires_at         = $expiresUnix
+    installer_name     = (Split-Path $outFile -Leaf)
+    sha256             = $hash
+    expected_publisher = $publisher
+    require_signed     = [bool]$RequireSigned
+    key_id             = if ($sig.SignerCertificate) { $sig.SignerCertificate.Thumbprint } else { $null }
+    revoked_keys       = @()
+    git_commit         = $gitCommit
+} | ConvertTo-Json -Depth 4
+$manifestPath = Join-Path $dist 'Carbon-Update-Manifest.json'
+Set-Content -Encoding UTF8 -Path $manifestPath -Value $manifest
+
 Remove-Item -LiteralPath $stage -Recurse -Force
 Write-Host "Installer ready: $outFile"
+Write-Host "Manifest ready: $manifestPath"

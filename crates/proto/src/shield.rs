@@ -1,5 +1,18 @@
 use serde::{Deserialize, Serialize};
 
+/// Controls how NetShield behaves when encrypted DNS over HTTPS is unavailable.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DnsMode {
+    /// Prefers connectivity: falls back to network DNS without warning.
+    Compatible,
+    /// Falls back to network DNS with a visible warning (default).
+    #[default]
+    Balanced,
+    /// Requires encrypted transport for all public queries (no plaintext fallback).
+    Strict,
+}
+
 /// The site blocker: Carbon answers the PC's DNS lookups itself, refuses the
 /// sites on the lists the user turned on, and sends the rest on encrypted.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -21,6 +34,9 @@ pub struct ShieldInfo {
     /// Sites the user blocked, with everything under them.
     #[serde(default)]
     pub blocked: Vec<String>,
+    /// Active encrypted DNS fallback policy.
+    #[serde(default)]
+    pub dns_mode: DnsMode,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

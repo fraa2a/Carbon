@@ -367,6 +367,66 @@ pub fn all() -> &'static [BaitSpec] {
                 build: |u| Ok(vec![file(u.home.join(r".ssh\id_rsa_old.bak"), fake::ssh_private_key())]),
             },
         },
+        BaitSpec {
+            id: "devops-tokens",
+            title: "Cloud and DevOps tokens",
+            blurb: "Synthetic CI/CD and cloud API keys in Documents that attract developer-focused stealers.",
+            category: Credentials,
+            default_on: true,
+            warning: None,
+            how: How::Custom {
+                fits: |u| usable(&u.documents).map(|_| ()),
+                build: |u| {
+                    let name = fake::pick(&["cloud-tokens.txt", "devops-keys.txt"]);
+                    Ok(vec![file(folder(&u.documents)?.join(name), fake::aws_credentials())])
+                },
+            },
+        },
+        BaitSpec {
+            id: "database-credentials",
+            title: "Database credentials",
+            blurb: "Synthetic database connection strings that stealers harvest for lateral access.",
+            category: Credentials,
+            default_on: true,
+            warning: None,
+            how: How::Custom {
+                fits: |u| usable(&u.documents).map(|_| ()),
+                build: |u| {
+                    let name = fake::pick(&["db-passwords.txt", "postgres-creds.txt"]);
+                    Ok(vec![file(folder(&u.documents)?.join(name), fake::password_list())])
+                },
+            },
+        },
+        BaitSpec {
+            id: "remote-access-config",
+            title: "Remote access list",
+            blurb: "Synthetic VPN and remote desktop login notes.",
+            category: Credentials,
+            default_on: true,
+            warning: None,
+            how: How::Custom {
+                fits: |u| usable(&u.documents).map(|_| ()),
+                build: |u| {
+                    let name = fake::pick(&["vpn-logins.txt", "remote-servers.txt"]);
+                    Ok(vec![file(folder(&u.documents)?.join(name), fake::password_list())])
+                },
+            },
+        },
+        BaitSpec {
+            id: "personal-backup-keys",
+            title: "Personal backup codes",
+            blurb: "Synthetic 2FA and archive recovery codes stored in Documents.",
+            category: Files,
+            default_on: true,
+            warning: None,
+            how: How::Custom {
+                fits: |u| usable(&u.documents).map(|_| ()),
+                build: |u| {
+                    let name = fake::pick(&["backup-codes.txt", "2fa-recovery.txt"]);
+                    Ok(vec![file(folder(&u.documents)?.join(name), fake::recovery_phrase())])
+                },
+            },
+        },
     ];
     CATALOG
 }

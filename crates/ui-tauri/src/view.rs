@@ -6,7 +6,8 @@ use serde::Serialize;
 
 use carbon_client::{
     AgentMode, AgentsInfo, AppInfo, AppState, AvStatus, BaitCategory, BaitInfo, CatchInfo, CatchState, Connection,
-    ModuleState, PlacementState, ServiceStatus, ShieldInfo, ShieldList, ShieldState, TrustedInfo,
+    DnsMode, IncidentExplanation, IsolationState, ModuleState, PlacementState, RiskLevel, ServiceStatus, ShieldInfo,
+    ShieldList, ShieldState, TrustedInfo,
 };
 
 /// Sent as `"neutral"`, `"good"`, `"warn"` or `"bad"`; the web page
@@ -96,6 +97,7 @@ pub struct ShieldView {
     pub blocked: Vec<String>,
     pub allowed: Vec<String>,
     pub resolvers: Vec<ResolverLine>,
+    pub dns_mode: DnsMode,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -151,6 +153,9 @@ pub struct CatchLine {
     pub downloaded: bool,
     /// Other programs need its file, so it is closed and never moved.
     pub shared: bool,
+    pub isolation: IsolationState,
+    pub risk_level: RiskLevel,
+    pub explanation: Option<IncidentExplanation>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -469,6 +474,7 @@ fn shield_view(shield: &ShieldInfo, now: u64) -> ShieldView {
                 chosen: r.id == shield.resolver,
             })
             .collect(),
+        dns_mode: shield.dns_mode,
     }
 }
 
@@ -536,18 +542,26 @@ fn catch_line(c: &CatchInfo, trusted: &[TrustedInfo], now: u64) -> CatchLine {
         CatchState::Allowed if is_trusted => Fate::Trusted,
         CatchState::Allowed => Fate::Allowed,
     };
-    let done = match (c.frozen, c.offline) {
-        (true, true) => "Frozen and cut off the internet",
-        (true, false) => "Frozen",
-        (false, true) => "Cut off the internet",
-        (false, false) if fate == Fate::Waiting => "Carbon could not freeze it or cut its internet",
-        (false, false) => "",
+    let done = match (c.frozen, c.offline, c.isolation) {
+        (true, true, IsolationState::Verified | IsolationState::ExperimentallyVerified) => {
+            "Frozen and network isolation verified"
+        }
+        (true, _, IsolationState::Partial) => "Frozen (network isolation partial)",
+        (true, true, _) => "Frozen and cut off the internet",
+        (true, false, _) => "Frozen",
+        (false, true, _) => "Cut off the internet",
+        (false, false, _) if fate == Fate::Waiting => "Carbon could not freeze it or cut its internet",
+        (false, false, _) => "",
     };
     CatchLine {
         id: c.id,
         at: c.at,
         process: c.process.clone(),
-        what: format!("Opened the {} bait", c.bait),
+        what: if c.bait.starts_with("Behavioral detection:") {
+            c.bait.clone()
+        } else {
+            format!("Opened the {} bait", c.bait)
+        },
         ago: ago_text(now.saturating_sub(c.at)),
         path: c.path.clone(),
         fate,
@@ -560,6 +574,9 @@ fn catch_line(c: &CatchInfo, trusted: &[TrustedInfo], now: u64) -> CatchLine {
         signed: c.signed,
         downloaded: c.motw == Some(true),
         shared: c.is_shared_runtime,
+        isolation: c.isolation,
+        risk_level: c.risk_level,
+        explanation: c.explanation.clone(),
     }
 }
 
