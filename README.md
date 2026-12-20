@@ -85,7 +85,9 @@ Use `installer\update.ps1` (also copied to `%ProgramFiles%\Carbon\update.ps1` af
 
 ## Uninstalling
 
-Run from an **elevated PowerShell** window:
+Open **Windows Settings -> Apps -> Installed apps**, search for **Carbon**, and click **Uninstall** (it will prompt for UAC).
+
+You can also run it directly from an **elevated PowerShell** window:
 
 ```powershell
 & "$env:ProgramFiles\Carbon\uninstall.ps1"

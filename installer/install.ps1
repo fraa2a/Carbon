@@ -143,6 +143,7 @@ if ($moved) {
     }
     [IO.Directory]::Delete($previous)
 }
+$uninstall = Join-Path $target 'uninstall.ps1'
 $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Carbon.lnk'))
 $shortcut.TargetPath = $app
 $shortcut.Description = 'Carbon protection'
@@ -150,4 +151,23 @@ $shortcut.Save()
 if (!$hadTarget) {
     Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Carbon -Value "`"$app`" --tray"
 }
+# Register in Windows Settings -> Apps -> Installed apps.
+$uninstallKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Carbon'
+if (!(Test-Path -LiteralPath $uninstallKey)) {
+    New-Item -Path $uninstallKey -Force | Out-Null
+}
+$sizeBytes = (Get-ChildItem -LiteralPath $target -File | Measure-Object -Property Length -Sum).Sum
+$sizeKb = [int][Math]::Ceiling($sizeBytes / 1024)
+$uninstallCmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$uninstall`""
+Set-ItemProperty -LiteralPath $uninstallKey -Name DisplayName -Value 'Carbon'
+Set-ItemProperty -LiteralPath $uninstallKey -Name DisplayVersion -Value ([string]$manifest.version)
+Set-ItemProperty -LiteralPath $uninstallKey -Name Publisher -Value 'Carbon'
+Set-ItemProperty -LiteralPath $uninstallKey -Name InstallLocation -Value $target
+Set-ItemProperty -LiteralPath $uninstallKey -Name DisplayIcon -Value "$app,0"
+Set-ItemProperty -LiteralPath $uninstallKey -Name UninstallString -Value $uninstallCmd
+Set-ItemProperty -LiteralPath $uninstallKey -Name QuietUninstallString -Value $uninstallCmd
+Set-ItemProperty -LiteralPath $uninstallKey -Name URLInfoAbout -Value 'https://github.com/fraa2a/Carbon'
+Set-ItemProperty -LiteralPath $uninstallKey -Name NoModify -Value 1 -Type DWord
+Set-ItemProperty -LiteralPath $uninstallKey -Name NoRepair -Value 1 -Type DWord
+Set-ItemProperty -LiteralPath $uninstallKey -Name EstimatedSize -Value $sizeKb -Type DWord
 Write-Host 'Carbon service started. Open Carbon from Start to verify module health.'

@@ -1,7 +1,13 @@
 # Retryable even if a previous release already removed the SCM entry.
 # Settings, logs and quarantine are intentionally retained.
-#Requires -RunAsAdministrator
 $ErrorActionPreference = 'Stop'
+$principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    # Clicking Uninstall in Windows Settings launches unelevated; request UAC and wait.
+    $argsList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"")
+    $proc = Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList $argsList -Wait -PassThru
+    exit $proc.ExitCode
+}
 $target = Join-Path $env:ProgramFiles 'Carbon'
 $svc = Join-Path $target 'carbon-svc.exe'
 $app = Join-Path $target 'carbon.exe'
@@ -18,6 +24,10 @@ if (Test-Path -LiteralPath $link) { Remove-Item -LiteralPath $link }
 $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 if (Get-ItemProperty -LiteralPath $key -Name Carbon -ErrorAction SilentlyContinue) {
     Remove-ItemProperty -LiteralPath $key -Name Carbon
+}
+$uninstallKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Carbon'
+if (Test-Path -LiteralPath $uninstallKey) {
+    Remove-Item -LiteralPath $uninstallKey -Force
 }
 # Explicit names only. Do not delete unknown user files or run hidden cleanup.
 foreach ($file in @($app, $svc, (Join-Path $target 'uninstall.ps1'), (Join-Path $target 'update.ps1'), (Join-Path $target 'manifest.json'))) {
