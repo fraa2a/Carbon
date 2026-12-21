@@ -24,7 +24,7 @@ use carbon_client::{AppState, ClientError, ClientHandle, Connection, ProtoError,
 use elevated::Job;
 use serde::Serialize;
 use service::ServiceError;
-use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 
 /// How often "Checked 3 minutes ago" and the like are redrawn when nothing
 /// else changes.
@@ -34,7 +34,7 @@ const CLOCK_TICK: Duration = Duration::from_secs(15);
 static LAST_CATCH: AtomicI64 = AtomicI64::new(-1);
 static REVIEW_NOTICE: AtomicBool = AtomicBool::new(false);
 
-/// The tray icon is up, so closing the window only hides it.
+/// The tray icon is up, so the app goes on without a window.
 static TRAY_READY: AtomicBool = AtomicBool::new(false);
 
 /// The window is on its way, maybe behind a permission prompt.
@@ -115,35 +115,40 @@ fn main() {
                 let latest = latest.clone();
                 move |state| on_state(&handle, &latest, state)
             })?;
+            // Until the first window opens.
+            client.set_live(false);
             app.manage(Shared { client, latest });
             let _ = APP.set(handle.clone());
-            start_clock(handle.clone());
 
             match shell::start_tray(&handle) {
                 Ok(_) => TRAY_READY.store(true, Ordering::Relaxed),
                 Err(e) => eprintln!("no tray icon, closing the window will close the app: {e}"),
             }
 
-            let window = app.get_webview_window("main").ok_or("the main window is missing from tauri.conf.json")?;
-            shell::style_frame(&window);
-            // Without a tray there would be no way back to a hidden window.
+            // Without a tray there would be no way to open the window later.
             if !start_in_tray || !TRAY_READY.load(Ordering::Relaxed) {
                 open_window(&handle, true);
             }
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Closing the window keeps the app in the tray.
-            if let WindowEvent::CloseRequested { api, .. } = event
-                && TRAY_READY.load(Ordering::Relaxed)
-            {
-                api.prevent_close();
-                let _ = window.hide();
+            if let WindowEvent::Destroyed = event {
+                window.state::<Shared>().client.set_live(false);
+                shell::release_memory(window.app_handle().clone());
             }
         })
-        .run(tauri::generate_context!());
-    if let Err(e) = result {
-        eprintln!("Carbon could not start: {e}");
+        .build(tauri::generate_context!());
+    match result {
+        Ok(app) => app.run(|_, event| {
+            // Closing the window ends its WebView2 processes and leaves only
+            // the tray icon. `code` is set when the app itself wants to exit.
+            if let RunEvent::ExitRequested { code: None, api, .. } = event
+                && TRAY_READY.load(Ordering::Relaxed)
+            {
+                api.prevent_exit();
+            }
+        }),
+        Err(e) => eprintln!("Carbon could not start: {e}"),
     }
 }
 
@@ -205,22 +210,36 @@ fn on_state(app: &AppHandle, latest: &Mutex<Latest>, state: &AppState) {
     let screen = latest.lock().expect("state lock").snapshot(Some(state)).expect("state supplied");
     shell::show_state(app, screen.tone, &screen.headline);
     let catch = screen.catch_alert.as_ref().map_or(-1, |alert| alert.id as i64);
-    let _ = app.emit("screen", &screen);
+    if app.get_webview_window(shell::WINDOW).is_some() {
+        let _ = app.emit("screen", &screen);
+    }
     // A new program waiting for a decision brings the window up, even from
     // the tray. The page switches to Home on its own.
     let review = screen.read_only && screen.review_needed;
     let new_review = !REVIEW_NOTICE.swap(review, Ordering::Relaxed) && review;
     if new_review || (catch >= 0 && LAST_CATCH.swap(catch, Ordering::Relaxed) != catch) {
         let handle = app.clone();
-        let _ = app.run_on_main_thread(move || shell::bring_up(&handle));
+        std::thread::spawn(move || shell::bring_up(&handle));
     }
 }
 
-/// Redraws relative times ("3 minutes ago") while nothing else changes.
-fn start_clock(app: AppHandle) {
+/// Redraws relative times ("3 minutes ago") while a window is open and
+/// nothing else changes.
+pub fn start_clock(app: AppHandle) {
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    if RUNNING.swap(true, Ordering::AcqRel) {
+        return;
+    }
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(CLOCK_TICK);
+            if app.get_webview_window(shell::WINDOW).is_none() {
+                RUNNING.store(false, Ordering::Release);
+                // One may have opened in between and found this clock running.
+                if app.get_webview_window(shell::WINDOW).is_none() || RUNNING.swap(true, Ordering::AcqRel) {
+                    return;
+                }
+            }
             let snapshot = app.state::<Shared>().latest.lock().expect("state lock").snapshot(None);
             if let Some(screen) = snapshot {
                 let _ = app.emit("screen", screen);

@@ -47,7 +47,7 @@ Then delete `crates/ui-tauri`. Nothing else changes.
 - The host serializes initial state, timer snapshots and live state under one
   lock. The page subscribes before asking for the initial snapshot and never
   accepts an older revision.
-- Protocol 4 uses separate local endpoints: access to the management endpoint
+- Protocol 5 uses separate local endpoints: access to the management endpoint
   is checked by Windows for SYSTEM/administrators. On the interactive endpoint
   the service looks at the calling program: one installed in its own folder is
   the app, which sees everything and may do whatever `weakens_protection`
@@ -97,8 +97,15 @@ Carbon answers the PC's DNS on 127.0.0.1:53 and [::1]:53 (UDP and TCP). A
 name on a turned-on list gets NXDOMAIN; everything else is forwarded.
 
 - `lists.rs` downloads the HaGeZi wildcard lists, keeps them in
-  `lists\<id>.txt` and refreshes them after 24 hours. In memory a list is one
-  sorted string plus offsets, searched by the name and each of its parents.
+  `lists\<id>.txt` and refreshes them after 24 hours.
+- `index.rs` compiles the turned-on lists into one hash table,
+  `lists\compiled-<key>.bin`, and maps it into memory. The key changes with the
+  lists, so an old file is never used by mistake.
+- `wire.rs` reads and hashes the question where it lies, without allocating.
+- `cache.rs` keeps the encrypted resolver's answers for as long as their
+  records allow (24 hours at most) and fetches a new one when an answer about
+  to run out is asked for. Answers from the network's own DNS are not kept.
+  Changing the resolver or the DNS mode empties it.
 - `filter.rs` decides: the user's own blocked and allowed sites win, the
   closest one first (`mail.example.com` before `example.com`), then the lists. Local
   names (single words, `.lan`, `.local`, `.home.arpa`, private reverse lookups,
@@ -111,14 +118,15 @@ name on a turned-on list gets NXDOMAIN; everything else is forwarded.
   stops, when the blocker is turned off, on uninstall, and with
   `carbon-svc shield restore` after a crash. The service restarts itself after
   a crash, since the PC has no DNS while it is down.
-- `server.rs` serves the sockets; `stats.rs` counts today's lookups and blocks.
+- `server.rs` serves the sockets. Each UDP socket has a thread that sends
+  refusals and kept answers itself; the rest goes to the runtime. `stats.rs` counts today's lookups and blocks.
 
 `CARBON_SHIELD_ADAPTERS=off` serves DNS without touching the adapters, to test
 with `nslookup example.com 127.0.0.1`.
 
 ## Apps (`crates/service/src/modules/apps/`)
 
-Every 3 seconds `table.rs` reads Windows' TCP connection table with the
+Every 3 seconds, or every 60 while no window is open, `table.rs` reads Windows' TCP connection table with the
 owning process of each connection; loopback ones are left out. The module names each
 remote address from the sites NetShield looked up (`shield/names.rs`, shared
 through `ModuleContext::dns_names`) and sends the list only when it changed.
@@ -137,6 +145,10 @@ could not be checked. The program, its block and its history entry are removed
 at the end, and again at the next start if the service died in between.
 
 ## The app shell (`crates/ui-tauri/src/shell.rs`)
+
+Closing the window destroys it, which ends its WebView2 processes: only the
+tray icon stays. The app then sends `watch { live: false }`, and the service
+only tells it about health, baits and catches until a window opens again.
 
 Tray icon (coloured after the home screen's state), one window per user (a
 second launch shows the first window), and the sign-in entry

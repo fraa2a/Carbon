@@ -72,6 +72,9 @@ pub struct ModuleContext {
     /// Everything pushed to front ends goes through here.
     pub events: broadcast::Sender<Event>,
     pub modules: Arc<[Arc<dyn Module>]>,
+    /// How many front ends have a window open. With none, modules may put off
+    /// work that only feeds a screen.
+    pub viewers: Arc<tokio::sync::watch::Sender<usize>>,
     /// Planted bait files: written by the baits module, read by the guard.
     pub bait_index: Arc<baits::index::BaitIndex>,
     /// Site names behind IP addresses: written by NetShield, read by apps.

@@ -283,7 +283,7 @@ dependencies = [
 
 [[package]]
 name = "carbon-client"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "carbon-proto",
  "thiserror 2.0.21",
@@ -293,7 +293,7 @@ dependencies = [
 
 [[package]]
 name = "carbon-proto"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -303,16 +303,18 @@ dependencies = [
 
 [[package]]
 name = "carbon-service"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
  "bip39",
  "carbon-proto",
  "ferrisetw",
+ "foldhash",
  "getrandom 0.4.4",
  "hex",
  "hickory-proto",
+ "memmap2",
  "reqwest",
  "rusqlite",
  "serde",
@@ -329,7 +331,7 @@ dependencies = [
 
 [[package]]
 name = "carbon-ui-tauri"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "carbon-client",
  "png",
@@ -2155,6 +2157,15 @@ name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
+
+[[package]]
+name = "memmap2"
+version = "0.9.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6b0ca1155a9ecc25aa12e8313a119f32edf0255fea2f44839c4ac0a12b2ac157"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "memoffset"

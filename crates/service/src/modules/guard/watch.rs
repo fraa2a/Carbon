@@ -15,7 +15,8 @@ use ferrisetw::provider::{EventFilter, Provider};
 use ferrisetw::trace::UserTrace;
 use ferrisetw::{EventRecord, SchemaLocator};
 use windows::Win32::System::Diagnostics::Etw::{
-    CONTROLTRACE_HANDLE, ControlTraceW, EVENT_TRACE_CONTROL_QUERY, EVENT_TRACE_CONTROL_STOP, EVENT_TRACE_PROPERTIES,
+    CONTROLTRACE_HANDLE, ControlTraceW, EVENT_RECORD, EVENT_TRACE_CONTROL, EVENT_TRACE_CONTROL_FLUSH,
+    EVENT_TRACE_CONTROL_QUERY, EVENT_TRACE_CONTROL_STOP, EVENT_TRACE_PROPERTIES,
 };
 use windows::core::HSTRING;
 
@@ -36,6 +37,10 @@ const EVENT_SET_INFORMATION: u16 = 17;
 const EVENT_SET_DELETE: u16 = 18;
 const EVENT_RENAME: u16 = 19;
 const SESSION: &str = "Carbon Bait Guard";
+/// How often [`flush`] should be called. On its own Windows hands over events
+/// when a buffer fills or after a whole second. A shorter wait catches a thief
+/// sooner but wakes the service more often.
+pub const FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// A process opened or changed a bait file.
 #[derive(Debug)]
@@ -90,6 +95,77 @@ impl OpenBaits {
     }
 }
 
+/// A Create event read in place.
+struct Create<'a> {
+    object: usize,
+    options: u32,
+    /// UTF-16, little endian.
+    name: &'a [u8],
+}
+
+/// Reads a Create event without the schema, as the provider's manifest lays
+/// it out on 64-bit Windows. `None` for a version this does not know.
+fn read_create(version: u8, data: &[u8]) -> Option<Create<'_>> {
+    // Version 0: Irp, ThreadId, FileObject, then three u32. Version 1: Irp,
+    // FileObject, a u32 ThreadId, then three u32. The name comes last.
+    let (object, options, name) = match version {
+        0 => (16, 24, 36),
+        1 => (8, 20, 32),
+        _ => return None,
+    };
+    let name = data.get(name..)?;
+    let end = name.as_chunks::<2>().0.iter().position(|unit| *unit == [0, 0])? * 2;
+    Some(Create {
+        object: u64::from_le_bytes(data.get(object..object + 8)?.try_into().ok()?) as usize,
+        options: u32::from_le_bytes(data.get(options..options + 4)?.try_into().ok()?),
+        name: &name[..end],
+    })
+}
+
+/// The same through the schema Windows provides, for layouts
+/// [`read_create`] does not know: file object, options and name.
+fn parse_create(record: &EventRecord, locator: &SchemaLocator) -> Option<(usize, u32, Vec<u8>)> {
+    let schema = locator.event_schema(record).ok()?;
+    let parser = Parser::create(record, &schema);
+    let name = parser.try_parse::<String>("FileName").ok()?;
+    let object = parser.try_parse::<Pointer>("FileObject").map_or(0, |p| *p);
+    let options = parser.try_parse::<u32>("CreateOptions").unwrap_or(1 << 24);
+    Some((object, options, name.encode_utf16().flat_map(u16::to_le_bytes).collect()))
+}
+
+/// The bytes that follow an event's header.
+fn event_data(record: &EventRecord) -> &[u8] {
+    const HEADER_32_BIT: u16 = 0x20;
+    if cfg!(not(target_pointer_width = "64")) || record.event_flags() & HEADER_32_BIT != 0 {
+        return &[];
+    }
+    // SAFETY: EventRecord is a transparent wrapper over Windows' EVENT_RECORD,
+    // which is valid with its data for as long as the callback runs.
+    unsafe {
+        let raw = &*std::ptr::from_ref(record).cast::<EVENT_RECORD>();
+        if raw.UserData.is_null() {
+            return &[];
+        }
+        std::slice::from_raw_parts(raw.UserData.cast(), usize::from(raw.UserDataLength))
+    }
+}
+
+fn utf16(name: &[u8]) -> String {
+    let units: Vec<u16> = name.as_chunks::<2>().0.iter().map(|unit| u16::from_le_bytes(*unit)).collect();
+    String::from_utf16_lossy(&units)
+}
+
+/// Writes `name` in lowercase into `lower`, which is reused between events.
+fn lowercase(name: &[u8], lower: &mut String) {
+    lower.clear();
+    let units = name.as_chunks::<2>().0;
+    if units.iter().all(|unit| unit[1] == 0 && unit[0] < 0x80) {
+        lower.extend(units.iter().map(|unit| unit[0].to_ascii_lowercase() as char));
+    } else {
+        lower.push_str(&utf16(name).to_lowercase());
+    }
+}
+
 /// Whether an open replaces the file's content or deletes it on close. The
 /// top byte of `options` is the create disposition.
 fn create_changes(options: u32) -> bool {
@@ -121,8 +197,10 @@ pub struct EtwSessionStats {
     pub buffers_written: u32,
 }
 
-/// Queries live ETW session health directly from Windows via `ControlTraceW`.
-pub fn query_session_stats() -> EtwSessionStats {
+/// Asks Windows to do `operation` with the session. Returns the session as it
+/// is, or `None` when it is not running.
+fn control(operation: EVENT_TRACE_CONTROL) -> Option<EVENT_TRACE_PROPERTIES> {
+    // The properties block must have room for the session name after it.
     #[repr(C)]
     struct Block {
         properties: EVENT_TRACE_PROPERTIES,
@@ -133,24 +211,26 @@ pub fn query_session_stats() -> EtwSessionStats {
     block.properties.LoggerNameOffset = size_of::<EVENT_TRACE_PROPERTIES>() as u32;
     // SAFETY: `block` is a properly sized, zeroed EVENT_TRACE_PROPERTIES
     // followed by room for the session name, as ControlTraceW requires.
-    let status = unsafe {
-        ControlTraceW(
-            CONTROLTRACE_HANDLE { Value: 0 },
-            &HSTRING::from(SESSION),
-            &mut block.properties,
-            EVENT_TRACE_CONTROL_QUERY,
-        )
-    };
-    if status.0 != 0 {
-        return EtwSessionStats { active: false, ..Default::default() };
-    }
+    let status =
+        unsafe { ControlTraceW(CONTROLTRACE_HANDLE { Value: 0 }, &HSTRING::from(SESSION), &mut block.properties, operation) };
+    (status.0 == 0).then_some(block.properties)
+}
+
+/// Queries live ETW session health directly from Windows via `ControlTraceW`.
+pub fn query_session_stats() -> EtwSessionStats {
+    let Some(session) = control(EVENT_TRACE_CONTROL_QUERY) else { return EtwSessionStats::default() };
     EtwSessionStats {
         active: true,
-        events_lost: block.properties.EventsLost,
-        real_time_buffers_lost: block.properties.RealTimeBuffersLost,
-        log_buffers_lost: block.properties.LogBuffersLost,
-        buffers_written: block.properties.BuffersWritten,
+        events_lost: session.EventsLost,
+        real_time_buffers_lost: session.RealTimeBuffersLost,
+        log_buffers_lost: session.LogBuffersLost,
+        buffers_written: session.BuffersWritten,
     }
+}
+
+/// Has Windows hand over the events it is still holding.
+pub fn flush() {
+    control(EVENT_TRACE_CONTROL_FLUSH);
 }
 
 /// Starts the session. Dropping the returned trace stops it.
@@ -169,39 +249,40 @@ pub fn start(
         let ids = vec![EVENT_CREATE, EVENT_WRITE, EVENT_SET_INFORMATION, EVENT_SET_DELETE, EVENT_RENAME];
         provider = provider.add_filter(EventFilter::ByEventIds(ids));
     }
-    let open_baits = Mutex::new(OpenBaits::default());
+    let state = Mutex::new((OpenBaits::default(), String::new()));
     let provider = provider
         .add_callback(move |record: &EventRecord, locator: &SchemaLocator| {
             EVENTS_SEEN.fetch_add(1, Ordering::Relaxed);
             let pid = record.process_id();
             let id = record.event_id();
-            let mut open_baits = open_baits.lock().expect("open baits lock");
+            let mut state = state.lock().expect("open baits lock");
+            let (open_baits, lower) = &mut *state;
             // Writes are frequent: skip them while no bait is open.
             if show.is_none() && id != EVENT_CREATE && open_baits.0.is_empty() {
                 return;
             }
-            let Ok(schema) = locator.event_schema(record) else {
-                EVENTS_UNREADABLE.fetch_add(1, Ordering::Relaxed);
-                return;
-            };
-            let parser = Parser::create(record, &schema);
-            let object = parser.try_parse::<Pointer>("FileObject").map(|p| *p);
             if id == EVENT_CREATE {
-                let Ok(name) = parser.try_parse::<String>("FileName") else {
-                    EVENTS_UNREADABLE.fetch_add(1, Ordering::Relaxed);
-                    return;
+                let parsed;
+                let create = match read_create(record.version(), event_data(record)) {
+                    Some(create) => create,
+                    None => {
+                        parsed = parse_create(record, locator);
+                        let Some((object, options, name)) = &parsed else {
+                            EVENTS_UNREADABLE.fetch_add(1, Ordering::Relaxed);
+                            return;
+                        };
+                        Create { object: *object, options: *options, name }
+                    }
                 };
-                let lower = name.to_lowercase();
+                lowercase(create.name, lower);
                 if let Some(text) = &show
                     && lower.contains(text.as_str())
                 {
-                    println!("event {id} pid {pid}: {name}");
+                    println!("event {id} pid {pid}: {}", utf16(create.name));
                 }
-                let hit = index.lookup(&lower).filter(|_| pid != own_pid);
-                let changes = parser.try_parse::<u32>("CreateOptions").is_ok_and(create_changes);
-                if let Ok(object) = object {
-                    open_baits.opened(object, hit.clone(), changes);
-                }
+                let hit = index.lookup(lower).filter(|_| pid != own_pid);
+                let changes = create_changes(create.options);
+                open_baits.opened(create.object, hit.clone(), changes);
                 if let Some(hit) = hit {
                     sink(Touch {
                         pid,
@@ -211,18 +292,24 @@ pub fn start(
                     });
                 } else if pid != own_pid
                     && let Some(bsink) = &behavior_sink
-                    && let Some(category) = correlation::classify_sensitive_path(&lower, changes)
+                    && let Some(category) = correlation::classify_sensitive_path(lower, changes)
                 {
                     bsink(BehaviorTouch {
                         pid,
                         category,
-                        path: name,
+                        path: utf16(create.name),
                         is_write_or_delete: changes,
                         received_at: std::time::Instant::now(),
                     });
                 }
                 return;
             }
+            let Ok(schema) = locator.event_schema(record) else {
+                EVENTS_UNREADABLE.fetch_add(1, Ordering::Relaxed);
+                return;
+            };
+            let parser = Parser::create(record, &schema);
+            let object = parser.try_parse::<Pointer>("FileObject").map(|p| *p);
             let changes = match id {
                 EVENT_WRITE | EVENT_SET_DELETE | EVENT_RENAME => true,
                 EVENT_SET_INFORMATION => parser.try_parse::<u32>("InfoClass").is_ok_and(information_changes),
@@ -259,21 +346,7 @@ pub fn start(
 /// abruptly, its session is still there and a new one with the same name
 /// cannot start, so stop the old one first.
 fn stop_leftover_session() {
-    // The properties block must have room for the session name after it.
-    #[repr(C)]
-    struct Block {
-        properties: EVENT_TRACE_PROPERTIES,
-        names: [u16; 1024],
-    }
-    let mut block = Block { properties: EVENT_TRACE_PROPERTIES::default(), names: [0; 1024] };
-    block.properties.Wnode.BufferSize = size_of::<Block>() as u32;
-    block.properties.LoggerNameOffset = size_of::<EVENT_TRACE_PROPERTIES>() as u32;
-    // SAFETY: `block` is a properly sized, zeroed EVENT_TRACE_PROPERTIES
-    // followed by room for the name, as ControlTraceW requires.
-    let status = unsafe {
-        ControlTraceW(CONTROLTRACE_HANDLE { Value: 0 }, &HSTRING::from(SESSION), &mut block.properties, EVENT_TRACE_CONTROL_STOP)
-    };
-    if status.0 == 0 {
+    if control(EVENT_TRACE_CONTROL_STOP).is_some() {
         tracing::info!("stopped a file watch session left over from an earlier run");
     }
 }
@@ -288,6 +361,56 @@ mod tests {
         // FILE_OPEN and FILE_OPEN_IF keep the content.
         assert!(!open(1, 0x60) && !open(3, 0x60));
         assert!(open(0, 0) && open(4, 0) && open(5, 0) && open(1, 0x1000));
+    }
+
+    /// Needs administrator, and takes over the session of a running Carbon, so
+    /// only the checks on GitHub run it.
+    #[test]
+    #[ignore = "watches this PC"]
+    fn live_opens_and_changes_arrive() {
+        let bait = std::env::temp_dir().join(format!("Carbon-Live-Bait-{}.txt", std::process::id()));
+        std::fs::write(&bait, "bait").unwrap();
+        let index = Arc::new(BaitIndex::default());
+        index.replace(vec![(bait.clone(), "live".into(), "Live".into())]);
+        let (sender, touches) = std::sync::mpsc::channel();
+        let trace = start(index, move |touch| drop(sender.send(touch)), None, None).unwrap();
+        std::thread::spawn(|| {
+            loop {
+                std::thread::sleep(FLUSH_INTERVAL);
+                flush();
+            }
+        });
+        std::thread::sleep(std::time::Duration::from_secs(2));
+
+        for (command, changes) in [("type", false), ("del", true)] {
+            let started = std::time::Instant::now();
+            let mut child = std::process::Command::new("cmd").args(["/c", command]).arg(&bait).spawn().unwrap();
+            let pid = child.id();
+            let touch = std::iter::from_fn(|| touches.recv_timeout(std::time::Duration::from_secs(5)).ok())
+                .find(|touch| touch.pid == pid && touch.is_write_or_delete == changes)
+                .expect(command);
+            println!("{command}: reported {:?} after the program was started", touch.received_at - started);
+            child.wait().unwrap();
+        }
+        assert_eq!(EVENTS_UNREADABLE.load(Ordering::Relaxed), 0);
+        drop(trace);
+        assert!(!query_session_stats().active);
+    }
+
+    #[test]
+    fn reads_create_events_of_both_versions() {
+        let name: Vec<u8> = "\\Device\\Città\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let new = [&1u64.to_le_bytes()[..], &7u64.to_le_bytes(), &[9; 4], &0x1000u32.to_le_bytes(), &[0; 8], &name].concat();
+        let old = [&[1; 16][..], &7u64.to_le_bytes(), &0x1000u32.to_le_bytes(), &[0; 8], &name].concat();
+        for (version, data) in [(1, new), (0, old)] {
+            let create = read_create(version, &data).unwrap();
+            assert_eq!((create.object, create.options), (7, 0x1000));
+            let mut lower = String::from("left over");
+            lowercase(create.name, &mut lower);
+            assert_eq!(lower, r"\device\città");
+            assert!((0..data.len()).all(|n| read_create(version, &data[..n]).is_none()));
+        }
+        assert!(read_create(2, &[0; 64]).is_none());
     }
 
     #[test]

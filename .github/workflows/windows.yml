@@ -48,3 +48,5 @@ jobs:
           rustup toolchain install 1.98.1 --profile minimal
           if ($LASTEXITCODE) { exit 1 }
           cargo +1.98.1 test --workspace --locked
+          if ($LASTEXITCODE) { exit 1 }
+          cargo +1.98.1 test --locked -p carbon-service live_opens -- --ignored --nocapture

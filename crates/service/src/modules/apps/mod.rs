@@ -23,6 +23,8 @@ use crate::system::{firewall, process};
 use table::Kind;
 
 const POLL: Duration = Duration::from_secs(3);
+/// The same while no window is open to show it.
+const HIDDEN_POLL: Duration = Duration::from_secs(60);
 /// Hosts remembered per program.
 const HOSTS_KEPT: usize = 8;
 /// Programs sent to the front ends. The busiest and most recent come first.
@@ -109,6 +111,7 @@ impl Module for Apps {
 
     fn start(&self, context: ModuleContext) -> anyhow::Result<()> {
         let rules = Rules::load()?;
+        let mut viewers = context.viewers.subscribe();
         *self.shared.inner.lock().expect("apps lock") = Some(Inner {
             context,
             seen: HashMap::new(),
@@ -119,11 +122,12 @@ impl Module for Apps {
         });
         let shared = self.shared.clone();
         tokio::spawn(async move {
-            let mut tick = tokio::time::interval(POLL);
             loop {
-                tick.tick().await;
                 let snapshot = tokio::task::spawn_blocking(look).await.unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")));
                 shared.update(snapshot);
+                let wait = if *viewers.borrow_and_update() > 0 { POLL } else { HIDDEN_POLL };
+                // A window that opens gets a fresh look at once.
+                let _ = tokio::time::timeout(wait, viewers.changed()).await;
             }
         });
         Ok(())
