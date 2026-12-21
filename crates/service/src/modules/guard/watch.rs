@@ -363,6 +363,40 @@ mod tests {
         assert!(open(0, 0) && open(4, 0) && open(5, 0) && open(1, 0x1000));
     }
 
+    /// Needs administrator, and takes over the session of a running Carbon, so
+    /// only the checks on GitHub run it.
+    #[test]
+    #[ignore = "watches this PC"]
+    fn live_opens_and_changes_arrive() {
+        let bait = std::env::temp_dir().join(format!("Carbon-Live-Bait-{}.txt", std::process::id()));
+        std::fs::write(&bait, "bait").unwrap();
+        let index = Arc::new(BaitIndex::default());
+        index.replace(vec![(bait.clone(), "live".into(), "Live".into())]);
+        let (sender, touches) = std::sync::mpsc::channel();
+        let trace = start(index, move |touch| drop(sender.send(touch)), None, None).unwrap();
+        std::thread::spawn(|| {
+            loop {
+                std::thread::sleep(FLUSH_INTERVAL);
+                flush();
+            }
+        });
+        std::thread::sleep(std::time::Duration::from_secs(2));
+
+        for (command, changes) in [("type", false), ("del", true)] {
+            let started = std::time::Instant::now();
+            let mut child = std::process::Command::new("cmd").args(["/c", command]).arg(&bait).spawn().unwrap();
+            let pid = child.id();
+            let touch = std::iter::from_fn(|| touches.recv_timeout(std::time::Duration::from_secs(5)).ok())
+                .find(|touch| touch.pid == pid && touch.is_write_or_delete == changes)
+                .expect(command);
+            println!("{command}: reported {:?} after the program was started", touch.received_at - started);
+            child.wait().unwrap();
+        }
+        assert_eq!(EVENTS_UNREADABLE.load(Ordering::Relaxed), 0);
+        drop(trace);
+        assert!(!query_session_stats().active);
+    }
+
     #[test]
     fn reads_create_events_of_both_versions() {
         let name: Vec<u8> = "\\Device\\Città\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
