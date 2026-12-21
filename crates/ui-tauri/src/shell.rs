@@ -2,18 +2,20 @@
 //! opening in the tray at sign-in, and the window frame.
 
 use std::path::Path;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, WebviewWindow};
+use tauri::{AppHandle, Manager, WebviewWindow, WebviewWindowBuilder};
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     DwmSetWindowAttribute,
 };
-use windows::Win32::System::Threading::{CreateEventW, GetExitCodeProcess, INFINITE, SetEvent, WaitForSingleObject};
+use windows::Win32::System::Threading::{CreateEventW, GetCurrentProcess, GetExitCodeProcess, INFINITE, SetEvent, SetProcessWorkingSetSize, WaitForSingleObject};
 use windows::Win32::UI::WindowsAndMessaging::{
     IDRETRY, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_OK, MB_RETRYCANCEL, MB_SETFOREGROUND, MB_YESNO, MessageBoxW, SW_SHOWNORMAL,
 };
@@ -32,6 +34,8 @@ pub const TRAY_FLAG: &str = "--tray";
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE: &str = "Carbon";
 const TRAY_ID: &str = "carbon";
+/// The window's label in tauri.conf.json.
+pub const WINDOW: &str = "main";
 
 static EXIT_PENDING: AtomicBool = AtomicBool::new(false);
 
@@ -117,20 +121,52 @@ fn stop_carbon_service(app: &AppHandle) -> Result<(), String> {
     }
 }
 
-/// Shows the main window, restored and in front.
+/// Shows the main window, restored and in front, making it when there is
+/// none. Never call it on the main thread: making a window waits for it.
 pub fn bring_up(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
-    }
+    static OPENING: Mutex<()> = Mutex::new(());
+    let _one_at_a_time = OPENING.lock().expect("window lock");
+    let window = match app.get_webview_window(WINDOW).map_or_else(|| create_window(app), Ok) {
+        Ok(window) => window,
+        Err(e) => return tell(&format!("Carbon could not open its window: {e}")),
+    };
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+}
+
+fn create_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
+    let config = app.config().app.windows.iter().find(|w| w.label == WINDOW).ok_or(tauri::Error::WindowNotFound)?;
+    let window = WebviewWindowBuilder::from_config(app, config)?.build()?;
+    style_frame(&window);
+    app.state::<crate::Shared>().client.set_live(true);
+    crate::start_clock(app.clone());
+    Ok(window)
+}
+
+/// Hands back the memory the window used, once it has finished closing.
+pub fn release_memory(app: AppHandle) {
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(3));
+        if app.get_webview_window(WINDOW).is_none() {
+            // SAFETY: the pseudo handle is always valid; both sizes at the
+            // maximum ask Windows to take back every page not in use.
+            let _ = unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) };
+        }
+    });
 }
 
 /// Recolours the tray crystal and its tooltip after the home screen's tone.
 pub fn show_state(app: &AppHandle, tone: Tone, headline: &str) {
+    static SHOWN: Mutex<Option<(Tone, String)>> = Mutex::new(None);
     let Some(tray) = app.tray_by_id(TRAY_ID) else { return };
+    let mut shown = SHOWN.lock().expect("tray lock");
+    if shown.as_ref().is_some_and(|(t, h)| *t == tone && h == headline) {
+        return;
+    }
     let _ = tray.set_icon(Some(icon(tone)));
     let _ = tray.set_tooltip(Some(format!("Carbon: {headline}")));
+    *shown = Some((tone, headline.to_owned()));
 }
 
 /// Carbon's crystal, recoloured after its state. The pixels are the 64 px

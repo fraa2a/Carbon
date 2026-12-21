@@ -209,6 +209,14 @@ impl Module for Guard {
             }
         });
 
+        let shared = self.shared.clone();
+        std::thread::Builder::new().name("carbon-flush".into()).stack_size(128 * 1024).spawn(move || {
+            while !shared.stopping.load(std::sync::atomic::Ordering::Acquire) {
+                std::thread::sleep(watch::FLUSH_INTERVAL);
+                watch::flush();
+            }
+        })?;
+
         // Continuous ETW and queue health surveillance with automatic recovery.
         let shared = self.shared.clone();
         tokio::spawn(async move {

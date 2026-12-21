@@ -2,7 +2,7 @@
 //! default, or through the network's own DNS servers.
 
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -62,7 +62,13 @@ pub struct Upstream {
     /// servers until one succeeds again (e.g. behind a hotel login page).
     falling_back: AtomicBool,
     network: Mutex<Option<(Instant, Vec<IpAddr>)>>,
-    suffixes: Mutex<Option<(Instant, Vec<String>)>>,
+    suffixes: Mutex<Option<(Instant, Arc<[String]>)>>,
+}
+
+pub struct Reply {
+    pub bytes: Vec<u8>,
+    /// From the encrypted resolver, not from whatever network this is.
+    pub encrypted: bool,
 }
 
 impl Upstream {
@@ -106,18 +112,19 @@ impl Upstream {
 
     /// Answers a DNS message in wire format with the reply in wire format.
     /// `local`: a name only the local network can answer.
-    pub async fn resolve(&self, query: &[u8], local: bool) -> anyhow::Result<Vec<u8>> {
+    pub async fn resolve(&self, query: &[u8], local: bool) -> anyhow::Result<Reply> {
+        let plain = |bytes| Reply { bytes, encrypted: false };
         let spec = self.chosen();
         if local || spec.urls.is_empty() {
-            return self.ask_network(query).await;
+            return self.ask_network(query).await.map(plain);
         }
         for url in spec.urls {
             match self.ask_https(url, query).await {
-                Ok(reply) => {
+                Ok(bytes) => {
                     if self.falling_back.swap(false, Ordering::Relaxed) {
                         tracing::info!("encrypted DNS works again");
                     }
-                    return Ok(reply);
+                    return Ok(Reply { bytes, encrypted: true });
                 }
                 Err(e) => tracing::debug!(url, "encrypted DNS failed: {e:#}"),
             }
@@ -130,7 +137,7 @@ impl Upstream {
         if mode == DnsMode::Balanced && !self.falling_back.swap(true, Ordering::Relaxed) {
             tracing::warn!(resolver = spec.id, "encrypted DNS cannot be reached, using the network's servers");
         }
-        self.ask_network(query).await
+        self.ask_network(query).await.map(plain)
     }
 
     async fn ask_https(&self, url: &str, query: &[u8]) -> anyhow::Result<Vec<u8>> {
@@ -178,13 +185,13 @@ impl Upstream {
 
     /// The domains the connected networks call their own, such as a
     /// company's `corp.example.com`.
-    pub async fn network_suffixes(&self) -> Vec<String> {
+    pub async fn network_suffixes(&self) -> Arc<[String]> {
         if let Some((at, suffixes)) = self.suffixes.lock().expect("upstream lock").as_ref()
             && at.elapsed() < SERVERS_TTL
         {
             return suffixes.clone();
         }
-        let suffixes: Vec<String> = tokio::task::spawn_blocking(|| {
+        let suffixes: Arc<[String]> = tokio::task::spawn_blocking(|| {
             adapters::connected()
                 .unwrap_or_default()
                 .into_iter()

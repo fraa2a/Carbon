@@ -10,6 +10,12 @@ use crate::status::StatusHub;
 /// announce itself.
 const HEALTH_INTERVAL: Duration = Duration::from_secs(5);
 
+/// Two threads are plenty: DNS and the file sensor have their own, and slow
+/// work runs on blocking threads.
+pub fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()
+}
+
 pub async fn run(shutdown: impl Future<Output = ()>) -> anyhow::Result<()> {
     tracing::info!("Carbon service {} starting", env!("CARGO_PKG_VERSION"));
 
@@ -22,6 +28,7 @@ pub async fn run(shutdown: impl Future<Output = ()>) -> anyhow::Result<()> {
         stopping: Default::default(),
         events,
         modules: modules.clone().into(),
+        viewers: Default::default(),
         bait_index: Default::default(),
         dns_names: Default::default(),
         test: Default::default(),

@@ -186,6 +186,10 @@ fn evaluate_context(ctx: &ProcessContext) -> RiskLevel {
 
 /// Classifies a lowercased Windows path into a behavioral sensor category.
 pub fn classify_sensitive_path(lower_path: &str, is_write: bool) -> Option<SignalCategory> {
+    // Nearly every open on the PC ends here.
+    if !is_write && !may_be_sensitive(lower_path.as_bytes()) {
+        return None;
+    }
     if lower_path.contains(r"\login data")
         || lower_path.contains(r"\local state")
         || lower_path.contains(r"\network\cookies")
@@ -242,6 +246,30 @@ pub fn classify_sensitive_path(lower_path: &str, is_write: bool) -> Option<Signa
         return Some(SignalCategory::SuspiciousExtension);
     }
     None
+}
+
+/// A quick look for the start of any path [`classify_sensitive_path`] knows
+/// for reads. Keep the two in step.
+fn may_be_sensitive(path: &[u8]) -> bool {
+    path.ends_with(b".kdbx")
+        || path.iter().enumerate().filter(|&(_, &byte)| byte == b'\\').any(|(at, _)| {
+            matches!(
+                &path[at + 1..],
+                [b'l', b'o', b'g', b'i', b'n', b' ' | b's', ..]
+                    | [b'l', b'o', b'c', b'a', b'l', b' ', ..]
+                    | [b'n', b'e', b't', b'w', b'o', b'r', b'k', b'\\', b'c', ..]
+                    | [b'k', b'e', b'y', b'4', ..]
+                    | [b'e', b'x', b'o', b'd', ..]
+                    | [b'e', b'l', b'e', b'c', b't', b'r', b'u', b'm', ..]
+                    | [b'a', b't', b'o', b'm', ..]
+                    | [b'n', b'k', b'b', b'i', ..]
+                    | [b'w', b'a', b'l', b'l', ..]
+                    | [b'b', b'i', b't', b'w', ..]
+                    | [b'1', b'p', b'a', b's', ..]
+                    | [b'.', b'a' | b's' | b'k' | b'n' | b'g' | b'p', ..]
+                    | [b'm', b'i', b'c', b'r', b'o', b's', b'o', b'f', b't', b'\\', b'c' | b'v' | b'p', ..]
+            )
+        })
 }
 
 /// Detects unusual parent-child execution chains (e.g., Office or browser spawning a script host).
@@ -461,6 +489,17 @@ mod tests {
             classify_sensitive_path(r"c:\users\a\appdata\local\temp\loot.zip", true),
             Some(SignalCategory::DataStaging)
         );
+        // The quick look must let through every path known for reads.
+        for path in [
+            r"x\login data", r"x\local state", r"x\network\cookies", r"x\logins.json", r"x\key4.db",
+            r"x\exodus\exodus.wallet", r"x\electrum\wallets", r"x\atomic\local storage",
+            r"x\nkbihfbeogaeaoehlefnkodbefgpgknn", r"x\wallet.dat", r"x\my.kdbx", r"x\bitwarden\data.json",
+            r"x\1password\data", r"x\.aws\credentials", r"x\.ssh\id_rsa", r"x\.kube\config", r"x\.npmrc",
+            r"x\.git-credentials", r"x\.pypirc", r"x\microsoft\credentials\1", r"x\microsoft\vault\1",
+            r"x\microsoft\protect\1",
+        ] {
+            assert!(classify_sensitive_path(path, false).is_some(), "{path}");
+        }
         assert!(is_anomalous_genealogy(
             Some(r"C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE"),
             Some(Path::new(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"))

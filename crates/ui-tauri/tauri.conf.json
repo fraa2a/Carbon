@@ -11,6 +11,7 @@
     "windows": [
       {
         "label": "main",
+        "create": false,
         "title": "Carbon",
         "width": 1120,
         "height": 760,

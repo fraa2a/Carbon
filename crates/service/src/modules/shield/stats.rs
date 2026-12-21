@@ -1,6 +1,8 @@
 //! Today's counts and the sites blocked most recently.
 
 use std::collections::VecDeque;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use carbon_proto::BlockedSite;
 use serde::{Deserialize, Serialize};
@@ -34,12 +36,7 @@ impl Stats {
         }
     }
 
-    pub fn looked_up(&mut self) {
-        self.roll_over();
-        self.lookups += 1;
-    }
-
-    pub fn blocked(&mut self, domain: &str, list: &str) {
+    fn blocked(&mut self, domain: &str, list: &str) {
         self.roll_over();
         self.blocked += 1;
         let at = unix_now();
@@ -55,14 +52,55 @@ impl Stats {
     }
 
     /// Forgets a site the user just unblocked.
-    pub fn forget(&mut self, domain: &str) {
+    fn forget(&mut self, domain: &str) {
         self.recent.retain(|site| site.domain != domain && !site.domain.ends_with(&format!(".{domain}")));
     }
 
     /// Counts as of now: zero if they belong to an earlier day.
-    pub fn today(&mut self) -> (u64, u64, Vec<BlockedSite>) {
+    fn today(&mut self) -> (u64, u64, Vec<BlockedSite>) {
         self.roll_over();
         (self.lookups, self.blocked, self.recent.iter().cloned().collect())
+    }
+}
+
+/// The counts while the blocker runs. Counting a lookup is one atomic add;
+/// it joins today's total when the total is read.
+#[derive(Default)]
+pub struct Counts {
+    new_lookups: AtomicU64,
+    stats: Mutex<Stats>,
+}
+
+impl Counts {
+    pub fn new(stats: Stats) -> Self {
+        Counts { new_lookups: AtomicU64::new(0), stats: Mutex::new(stats) }
+    }
+
+    fn with<R>(&self, f: impl FnOnce(&mut Stats) -> R) -> R {
+        let mut stats = self.stats.lock().expect("stats lock");
+        stats.roll_over();
+        stats.lookups += self.new_lookups.swap(0, Ordering::Relaxed);
+        f(&mut stats)
+    }
+
+    pub fn looked_up(&self) {
+        self.new_lookups.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn blocked(&self, domain: &str, list: &str) {
+        self.with(|stats| stats.blocked(domain, list));
+    }
+
+    pub fn forget(&self, domain: &str) {
+        self.with(|stats| stats.forget(domain));
+    }
+
+    pub fn today(&self) -> (u64, u64, Vec<BlockedSite>) {
+        self.with(Stats::today)
+    }
+
+    pub fn snapshot(&self) -> Stats {
+        self.with(|stats| stats.clone())
     }
 }
 

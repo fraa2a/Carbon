@@ -7,13 +7,16 @@
 //! and on uninstall.
 
 mod adapters;
+mod cache;
 mod filter;
 mod gate;
+mod index;
 pub mod lists;
 pub mod names;
 mod server;
 mod stats;
 mod upstream;
+mod wire;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -28,9 +31,11 @@ use carbon_proto::{
 };
 use serde::{Deserialize, Serialize};
 
+use self::cache::Cache;
 use self::filter::Filter;
+use self::index::Index;
 use self::lists::LoadedList;
-use self::stats::Stats;
+use self::stats::{Counts, Stats};
 use self::upstream::Upstream;
 use super::{Module, ModuleContext, Reply};
 use crate::logging;
@@ -123,13 +128,14 @@ struct Shared {
 }
 
 struct Inner {
-    /// Its `stats` are stale while running; the live ones are in `stats`.
+    /// Its `stats` are stale while running; the live ones are in `counts`.
     settings: Settings,
-    stats: Arc<Mutex<Stats>>,
+    counts: Arc<Counts>,
     filter: Arc<Filter>,
+    cache: Arc<Cache>,
     upstream: Arc<Upstream>,
     downloads: reqwest::Client,
-    loaded: BTreeMap<&'static str, Arc<LoadedList>>,
+    loaded: BTreeMap<&'static str, LoadedList>,
     list_errors: BTreeMap<&'static str, String>,
     /// `Ok(v6)` once port 53 is open, with whether IPv6 is served too.
     serving: Result<bool, String>,
@@ -155,10 +161,10 @@ impl Module for Shield {
             settings.resolver = upstream::DEFAULT.to_owned();
             upstream::find(upstream::DEFAULT).expect("the default resolver exists")
         });
-        let stats = Arc::new(Mutex::new(std::mem::take(&mut settings.stats)));
+        let counts = Arc::new(Counts::new(std::mem::take(&mut settings.stats)));
         let filter = Arc::new(Filter::default());
-        filter.set_allowed(settings.allowed.clone());
-        filter.set_blocked(settings.blocked.clone());
+        filter.set_own(&settings.allowed, &settings.blocked);
+        let cache = Arc::new(Cache::default());
         let upstream = Arc::new(Upstream::new(resolver)?);
         upstream.set_mode(settings.dns_mode);
         let changed = Arc::new(AtomicBool::new(false));
@@ -173,7 +179,8 @@ impl Module for Shield {
             let answerer = server::Answerer {
                 filter: filter.clone(),
                 upstream: upstream.clone(),
-                stats: stats.clone(),
+                cache: cache.clone(),
+                counts: counts.clone(),
                 changed: changed.clone(),
                 names: context.dns_names.clone(),
             };
@@ -186,8 +193,9 @@ impl Module for Shield {
 
         *self.shared.inner.lock().expect("shield lock") = Some(Inner {
             settings,
-            stats,
+            counts,
             filter,
+            cache,
             upstream,
             downloads,
             loaded: BTreeMap::new(),
@@ -196,7 +204,7 @@ impl Module for Shield {
             adapters_error: None,
             adapters_ready: false,
             starting: true,
-            context,
+            context: context.clone(),
             changed,
         });
 
@@ -233,17 +241,25 @@ impl Module for Shield {
 
         let shared = self.shared.clone();
         tokio::spawn(async move {
-            let mut publish_tick = tokio::time::interval(PUBLISH_INTERVAL);
-            let mut save_tick = tokio::time::interval(SAVE_INTERVAL);
+            // Nobody looks at the counts while the app is in the tray.
+            let mut viewers = context.viewers.subscribe();
+            while viewers.wait_for(|count| *count > 0).await.is_ok() {
+                if shared.with(|inner| inner.changed.swap(false, Ordering::Relaxed)) == Some(true) {
+                    shared.publish();
+                }
+                tokio::time::sleep(PUBLISH_INTERVAL).await;
+            }
+        });
+
+        let shared = self.shared.clone();
+        tokio::spawn(async move {
+            let mut saved = 0;
             loop {
-                tokio::select! {
-                    _ = publish_tick.tick() => {
-                        let changed = shared.with(|inner| inner.changed.swap(false, Ordering::Relaxed));
-                        if changed == Some(true) {
-                            shared.publish();
-                        }
-                    }
-                    _ = save_tick.tick() => shared.save(),
+                tokio::time::sleep(SAVE_INTERVAL).await;
+                let lookups = shared.with(|inner| inner.counts.today().0).unwrap_or(0);
+                if lookups != saved {
+                    saved = lookups;
+                    shared.save();
                 }
             }
         });
@@ -282,7 +298,7 @@ impl Module for Shield {
             if !inner.settings.enabled {
                 return "Off".to_owned();
             }
-            let blocked = inner.stats.lock().expect("stats lock").today().1;
+            let blocked = inner.counts.today().1;
             format!("{} blocked today", group_digits(blocked))
         })
     }
@@ -294,8 +310,8 @@ impl Module for Shield {
             if !inner.settings.enabled {
                 return None;
             }
-            let mut sites = inner.loaded.values().filter_map(|list| list.set.first());
-            sites.find(|site| matches!(inner.filter.judge(site), filter::Verdict::Block(_))).map(str::to_owned)
+            let mut sites = inner.loaded.values().filter_map(|list| list.example.as_ref());
+            sites.find(|site| matches!(inner.filter.judge(site), filter::Verdict::Block(_))).cloned()
         })??;
         Some(server::refuses(&site).unwrap_or(false))
     }
@@ -331,7 +347,10 @@ impl Module for Shield {
                 if let Err(e) = shared.change(|settings| settings.resolver = spec.id.to_owned()) {
                     return Outcome::Error(ProtoError::Internal(e.to_string()));
                 }
-                shared.with(|inner| inner.upstream.choose(spec));
+                shared.with(|inner| {
+                    inner.upstream.choose(spec);
+                    inner.cache.clear();
+                });
                 forget_cached_answers().await;
                 shared.publish();
                 shared.info_outcome()
@@ -340,7 +359,10 @@ impl Module for Shield {
                 if let Err(e) = shared.change(|settings| settings.dns_mode = mode) {
                     return Outcome::Error(ProtoError::Internal(e.to_string()));
                 }
-                shared.with(|inner| inner.upstream.set_mode(mode));
+                shared.with(|inner| {
+                    inner.upstream.set_mode(mode);
+                    inner.cache.clear();
+                });
                 forget_cached_answers().await;
                 shared.publish();
                 shared.info_outcome()
@@ -383,10 +405,9 @@ impl Shared {
             return Outcome::Error(ProtoError::Internal(e.to_string()));
         }
         self.with(|inner| {
-            inner.filter.set_allowed(inner.settings.allowed.clone());
-            inner.filter.set_blocked(inner.settings.blocked.clone());
+            inner.filter.set_own(&inner.settings.allowed, &inner.settings.blocked);
             if rule == Some(OwnRule::Allow) {
-                inner.stats.lock().expect("stats lock").forget(&domain);
+                inner.counts.forget(&domain);
             }
         });
         forget_cached_answers().await;
@@ -404,7 +425,7 @@ impl Shared {
         let _writer = self.writes.lock().expect("settings writer");
         let mut next = self
             .with(|inner| Settings {
-                stats: inner.stats.lock().expect("stats lock").clone(),
+                stats: inner.counts.snapshot(),
                 ..inner.settings.clone()
             })
             .context("Site blocker not running")?;
@@ -424,13 +445,13 @@ impl Shared {
     fn save(&self) {
         let _writer = self.writes.lock().expect("settings writer");
         let snapshot = self.with(|inner| Settings {
-            stats: inner.stats.lock().expect("stats lock").clone(),
+            stats: inner.counts.snapshot(),
             ..inner.settings.clone()
         });
-        if let Some(settings) = snapshot {
-            if let Err(e) = settings.save() {
-                tracing::error!("Cannot save Shield: {e:#}");
-            }
+        if let Some(settings) = snapshot
+            && let Err(e) = settings.save()
+        {
+            tracing::error!("Cannot save Shield: {e:#}");
         }
     }
 
@@ -504,41 +525,29 @@ impl Shared {
     /// date, and drops the ones turned off.
     async fn sync_lists(&self) {
         let _refresh = self.lists.lock().await;
-        let Some((wanted, client)) = self.with(|inner| {
+        let Some((enabled, client)) = self.with(|inner| {
             let settings = &inner.settings;
-            inner
-                .loaded
-                .retain(|id, _| lists::find(id).is_some_and(|spec| settings.list_enabled(spec)));
-            inner
-                .list_errors
-                .retain(|id, _| lists::find(id).is_some_and(|spec| settings.list_enabled(spec)));
-            let wanted: Vec<&'static lists::ListSpec> = lists::ALL
-                .iter()
-                .filter(|spec| settings.list_enabled(spec))
-                .filter(|spec| inner.loaded.get(spec.id).is_none_or(|list| list.is_stale()))
-                .collect();
-            (wanted, inner.downloads.clone())
+            let enabled: Vec<_> = lists::ALL.iter().filter(|spec| settings.list_enabled(spec)).collect();
+            inner.list_errors.retain(|id, _| enabled.iter().any(|spec| spec.id == *id));
+            (enabled, inner.downloads.clone())
         }) else {
             return;
         };
 
-        for spec in wanted {
-            let loaded = self.with(|inner| inner.loaded.contains_key(spec.id)).unwrap_or(false);
-            if !loaded && let Ok(Some(list)) = tokio::task::spawn_blocking(move || spec.load_cached()).await {
-                let fresh = !list.is_stale();
-                self.with(|inner| inner.loaded.insert(spec.id, Arc::new(list)));
-                self.rebuild_filter();
-                if fresh {
-                    continue;
-                }
+        let differs = self.with(|inner| !inner.loaded.keys().copied().eq(sorted_ids(&enabled)));
+        if differs == Some(true) {
+            self.rebuild_filter(&enabled).await;
+        }
+        let mut downloaded = false;
+        for &spec in &enabled {
+            if self.with(|inner| inner.loaded.get(spec.id).is_some_and(|list| !list.is_stale())) == Some(true) {
+                continue;
             }
             match spec.download(&client).await {
-                Ok(list) => {
-                    tracing::info!(list = spec.id, sites = list.set.len(), "list updated");
-                    self.with(|inner| {
-                        inner.loaded.insert(spec.id, Arc::new(list));
-                        inner.list_errors.remove(spec.id);
-                    });
+                Ok(()) => {
+                    tracing::info!(list = spec.id, "list updated");
+                    downloaded = true;
+                    self.with(|inner| inner.list_errors.remove(spec.id));
                 }
                 Err(e) => {
                     tracing::warn!(list = spec.id, "cannot update the list: {e:#}");
@@ -546,22 +555,49 @@ impl Shared {
                 }
             }
         }
-        self.rebuild_filter();
-        forget_cached_answers().await;
+        if downloaded {
+            self.rebuild_filter(&enabled).await;
+        }
+        if downloaded || differs == Some(true) {
+            forget_cached_answers().await;
+        }
     }
 
-    /// Hands the filter every loaded list that is turned on, in catalog
-    /// order, so a site on several lists is blamed on the first.
-    fn rebuild_filter(&self) {
-        self.with(|inner| {
-            let lists = lists::ALL
-                .iter()
-                .filter(|spec| inner.settings.list_enabled(spec))
-                .filter_map(|spec| inner.loaded.get(spec.id).cloned())
-                .collect();
-            inner.filter.set_lists(lists);
+    /// Hands the filter every list in `enabled` that is on disk.
+    async fn rebuild_filter(&self, enabled: &[&'static lists::ListSpec]) {
+        let specs = enabled.to_vec();
+        let opened = tokio::task::spawn_blocking(move || {
+            let index = Index::open(&specs)?;
+            let mut loaded = BTreeMap::new();
+            let mut bits = 0;
+            for spec in specs {
+                let list = lists::position(spec);
+                let sites = index.sites(list);
+                if sites >= lists::MIN_ENTRIES {
+                    bits |= 1 << list;
+                    loaded.insert(spec.id, LoadedList { sites, example: index.example(list), updated_at: spec.updated_at() });
+                } else if sites > 0 {
+                    tracing::warn!(list = spec.id, "the saved copy looks broken, ignoring it");
+                }
+            }
+            anyhow::Ok((index, bits, loaded))
         });
+        match opened.await.map_err(anyhow::Error::from).flatten() {
+            Ok((index, bits, loaded)) => {
+                self.with(|inner| {
+                    inner.filter.set_index(Some(index), bits);
+                    inner.loaded = loaded;
+                });
+            }
+            Err(e) => tracing::error!("cannot load the lists: {e:#}"),
+        }
     }
+}
+
+fn sorted_ids(specs: &[&'static lists::ListSpec]) -> impl Iterator<Item = &'static str> {
+    let mut ids: Vec<_> = specs.iter().map(|spec| spec.id).collect();
+    ids.sort_unstable();
+    ids.into_iter()
 }
 
 async fn forget_cached_answers() {
@@ -612,7 +648,7 @@ fn missing_lists(inner: &Inner) -> Vec<&'static str> {
 }
 
 fn info(inner: &Inner) -> ShieldInfo {
-    let (lookups_today, blocked_today, recent) = inner.stats.lock().expect("stats lock").today();
+    let (lookups_today, blocked_today, recent) = inner.counts.today();
     ShieldInfo {
         enabled: inner.settings.enabled,
         state: state(inner),
@@ -625,7 +661,7 @@ fn info(inner: &Inner) -> ShieldInfo {
                     title: spec.title.to_owned(),
                     blurb: spec.blurb.to_owned(),
                     enabled: inner.settings.list_enabled(spec),
-                    sites: loaded.map(|list| list.set.len() as u32),
+                    sites: loaded.map(|list| list.sites as u32),
                     updated_at: loaded.and_then(|list| list.updated_at),
                 }
             })

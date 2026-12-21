@@ -71,7 +71,7 @@ fn run_service() -> Result<()> {
         0,
     ))?;
 
-    let result = tokio::runtime::Runtime::new()
+    let result = app::runtime()
         .context("starting the async runtime")
         .and_then(|runtime| {
             runtime.block_on(app::run(async {

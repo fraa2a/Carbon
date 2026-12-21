@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
+use foldhash::fast::RandomState;
 use windows::Win32::Storage::FileSystem::QueryDosDeviceW;
 use windows::core::HSTRING;
 
@@ -23,7 +24,7 @@ pub struct BaitHit {
 /// down to a lowercase and a lookup.
 #[derive(Default)]
 pub struct BaitIndex {
-    files: RwLock<HashMap<String, Arc<BaitHit>>>,
+    files: RwLock<HashMap<String, Arc<BaitHit>, RandomState>>,
 }
 
 /// Result of rebuilding the kernel-path lookup index.
@@ -41,7 +42,7 @@ impl BaitIndex {
         let total_input = files.len();
         let mut devices = HashMap::new();
         let mut unresolvable = 0usize;
-        let map: HashMap<String, Arc<BaitHit>> = files
+        let map: HashMap<String, Arc<BaitHit>, RandomState> = files
             .into_iter()
             .filter_map(|(path, bait_id, title)| match kernel_path(&path, &mut devices) {
                 Some(key) => Some((key.to_lowercase(), Arc::new(BaitHit { bait_id, title, path }))),

@@ -47,7 +47,7 @@ fn main() -> Result<()> {
 }
 
 fn run_console() -> Result<()> {
-    let runtime = tokio::runtime::Runtime::new()?;
+    let runtime = app::runtime()?;
     runtime.block_on(async {
         let shutdown = async {
             if let Err(e) = tokio::signal::ctrl_c().await {

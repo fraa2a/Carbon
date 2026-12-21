@@ -49,7 +49,7 @@ impl Role {
         match self {
             Self::Admin => true,
             Self::App => !weakens_protection(request),
-            Self::Health => matches!(request, Request::Hello { .. } | Request::GetStatus),
+            Self::Health => matches!(request, Request::Hello { .. } | Request::GetStatus | Request::Watch { .. }),
         }
     }
 
@@ -171,6 +171,38 @@ fn weakens_protection(request: &Request) -> bool {
     )
 }
 
+/// One open window, counted for as long as this lives.
+struct Viewer(std::sync::Arc<tokio::sync::watch::Sender<usize>>);
+
+impl Viewer {
+    fn new(context: &ModuleContext) -> Self {
+        context.viewers.send_modify(|count| *count += 1);
+        Viewer(context.viewers.clone())
+    }
+}
+
+impl Drop for Viewer {
+    fn drop(&mut self) {
+        self.0.send_modify(|count| *count -= 1);
+    }
+}
+
+/// Whether a front end without a window needs this event. `last` is the
+/// status it knows, without the summaries, which change all the time.
+fn matters_in_tray(event: &Event, last: &mut Option<carbon_proto::ServiceStatus>) -> bool {
+    match event {
+        Event::StatusChanged { status } => {
+            let mut status = status.clone();
+            status.modules.iter_mut().for_each(|module| module.summary = None);
+            let changed = last.as_ref() != Some(&status);
+            *last = Some(status);
+            changed
+        }
+        Event::CatchesChanged { .. } | Event::BaitsChanged { .. } => true,
+        _ => false,
+    }
+}
+
 async fn serve_client(endpoint: Role, pipe: NamedPipeServer, context: ModuleContext) {
     let caller = Caller::of(&pipe);
     let service = std::env::current_exe().ok();
@@ -180,14 +212,24 @@ async fn serve_client(endpoint: Role, pipe: NamedPipeServer, context: ModuleCont
     let mut frames = FrameReader::default();
     let mut events = context.events.subscribe();
     let mut introduced = false;
+    let mut viewer = None;
+    let mut last_status = None;
 
     loop {
         let outgoing = tokio::select! {
             frame = frames.read::<ClientMessage>(&mut reader) => match frame {
-                Ok(Some(ClientMessage { id, request })) => ServerMessage::Reply {
-                    id,
-                    outcome: answer(role, request, &mut introduced, &caller, &context).await,
-                },
+                Ok(Some(ClientMessage { id, request })) => {
+                    let live = match request {
+                        Request::Hello { .. } => Some(true),
+                        Request::Watch { live } => Some(live),
+                        _ => None,
+                    };
+                    let outcome = answer(role, request, &mut introduced, &caller, &context).await;
+                    if let Some(live) = live && introduced && role != Role::Health {
+                        viewer = live.then(|| viewer.take().unwrap_or_else(|| Viewer::new(&context)));
+                    }
+                    ServerMessage::Reply { id, outcome }
+                }
                 Ok(None) => break,
                 Err(e) => {
                     tracing::debug!("front end dropped: {e}");
@@ -195,6 +237,7 @@ async fn serve_client(endpoint: Role, pipe: NamedPipeServer, context: ModuleCont
                 }
             },
             event = events.recv(), if introduced => match event {
+                Ok(event) if role != Role::Health && viewer.is_none() && !matters_in_tray(&event, &mut last_status) => continue,
                 Ok(Event::StatusChanged { status }) => ServerMessage::Event {
                     event: Event::StatusChanged { status: role.visible(status) }
                 },
@@ -246,7 +289,7 @@ async fn answer(
             })
         }
         _ if !*introduced => Outcome::Error(ProtoError::NotIntroduced("send hello before anything else".into())),
-        Request::GetStatus => Outcome::Ok(Response::Status {
+        Request::GetStatus | Request::Watch { .. } => Outcome::Ok(Response::Status {
             status: role.visible(context.status.snapshot()),
         }),
         other => match context.modules.iter().find_map(|module| module.handle(&other)) {

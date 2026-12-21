@@ -8,6 +8,7 @@
 mod connection;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub use carbon_proto::{
     AgentBypassEvent, AgentInfo, AgentMode, AgentsInfo, AppInfo, AvStatus, BaitCategory, BaitCoverage, BaitInfo,
@@ -74,9 +75,39 @@ pub(crate) struct Command {
 pub struct ClientHandle {
     commands: mpsc::UnboundedSender<Command>,
     runtime: tokio::runtime::Handle,
+    /// Whether a window is open, for the next connection.
+    live: Arc<AtomicBool>,
 }
 
+/// What a window shows beyond the status, asked for whenever one opens.
+pub(crate) const DETAILS: [Request; 6] = [
+    Request::ListBaits,
+    Request::ListCatches,
+    Request::GetShield,
+    Request::ListApps,
+    Request::ListTrusted,
+    Request::GetAgents,
+];
+
 impl ClientHandle {
+    /// Says whether this front end has a window open. Without one the service
+    /// only reports what a tray icon needs; the rest is caught up on when a
+    /// window opens again.
+    pub fn set_live(&self, live: bool) {
+        if self.live.swap(live, Ordering::AcqRel) == live {
+            return;
+        }
+        let this = self.clone();
+        self.runtime.spawn(async move {
+            // Not connected is fine: the next connection starts out right.
+            if this.request(Request::Watch { live }).await.is_ok() && live {
+                for request in DETAILS {
+                    let _ = this.request(request).await;
+                }
+            }
+        });
+    }
+
     pub async fn request(&self, request: Request) -> Result<Response, ClientError> {
         let (reply, answer) = oneshot::channel();
         self.commands
@@ -109,11 +140,15 @@ where
     let handle = runtime.handle().clone();
     let (commands, inbox) = mpsc::unbounded_channel();
     let client_name = client_name.to_owned();
+    let live = Arc::new(AtomicBool::new(true));
     let on_change: Arc<dyn Fn(&AppState) + Send + Sync> = Arc::new(on_change);
 
     std::thread::Builder::new()
         .name("carbon-client".into())
-        .spawn(move || runtime.block_on(connection::run(client_name, inbox, on_change)))?;
+        .spawn({
+            let live = live.clone();
+            move || runtime.block_on(connection::run(client_name, inbox, on_change, live))
+        })?;
 
-    Ok(ClientHandle { commands, runtime: handle })
+    Ok(ClientHandle { commands, runtime: handle, live })
 }

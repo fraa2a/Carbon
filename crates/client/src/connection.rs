@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use carbon_proto::io::{FrameReader, IoError, write_frame};
@@ -12,7 +13,7 @@ use tokio::io::BufReader;
 use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::{AppState, ClientError, Command, Connection};
+use crate::{AppState, ClientError, Command, Connection, DETAILS};
 
 const RETRY_DELAY: Duration = Duration::from_secs(1);
 const ERROR_FILE_NOT_FOUND: i32 = 2;
@@ -43,7 +44,12 @@ enum Ended {
     Lost(String),
 }
 
-pub(crate) async fn run(client_name: String, mut inbox: mpsc::UnboundedReceiver<Command>, on_change: OnChange) {
+pub(crate) async fn run(
+    client_name: String,
+    mut inbox: mpsc::UnboundedReceiver<Command>,
+    on_change: OnChange,
+    live: Arc<AtomicBool>,
+) {
     let mut cell = StateCell {
         state: AppState {
             read_only: true,
@@ -63,7 +69,7 @@ pub(crate) async fn run(client_name: String, mut inbox: mpsc::UnboundedReceiver<
 
     loop {
         let reason = match open_pipe().await {
-            Ok(pipe) => match session(pipe, &client_name, &mut inbox, &mut cell).await {
+            Ok(pipe) => match session(pipe, &client_name, &mut inbox, &mut cell, &live).await {
                 Ended::ShutDown => return,
                 Ended::Lost(reason) => reason,
             },
@@ -130,6 +136,7 @@ async fn session(
     client_name: &str,
     inbox: &mut mpsc::UnboundedReceiver<Command>,
     cell: &mut StateCell,
+    live: &AtomicBool,
 ) -> Ended {
     let (read_half, mut writer) = tokio::io::split(pipe);
     let mut reader = BufReader::new(read_half);
@@ -144,15 +151,10 @@ async fn session(
             client: client_name.to_owned(),
             protocol_version: PROTOCOL_VERSION,
         },
-        Request::GetStatus,
-        Request::ListBaits,
-        Request::ListCatches,
-        Request::GetShield,
-        Request::ListApps,
-        Request::ListTrusted,
-        Request::GetAgents,
+        // Answered with the status.
+        Request::Watch { live: live.load(Ordering::Acquire) },
     ];
-    for request in opening {
+    for request in opening.into_iter().chain(DETAILS) {
         let id = next_id;
         next_id += 1;
         if let Err(e) = write_frame(&mut writer, &ClientMessage { id, request }).await {

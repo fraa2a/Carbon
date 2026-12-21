@@ -38,7 +38,7 @@ use serde::{Deserialize, Serialize};
 pub const PIPE_NAME: &str = r"\\.\pipe\carbon";
 
 /// Bumped whenever a change would break an older front end.
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 
 /// Open to interactive, local sessions. The Carbon app installed next to the
 /// service sees everything here and may do what does not weaken protection.
@@ -58,6 +58,10 @@ pub enum Request {
     /// First message on every connection.
     Hello { client: String, protocol_version: u32 },
     GetStatus,
+    /// Says whether this front end has a window open, as it is taken to have
+    /// at first. Without one it is only sent what a tray icon needs: changes
+    /// in health, baits and catches. Answered with the status.
+    Watch { live: bool },
     ListBaits,
     /// Turns one catalog bait on (plant it) or off (remove what was planted).
     SetBaitEnabled { id: String, enabled: bool },

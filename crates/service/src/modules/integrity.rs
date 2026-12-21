@@ -16,6 +16,9 @@ use super::{Module, ModuleContext};
 use crate::logging;
 
 const CHECK_INTERVAL: Duration = Duration::from_secs(30);
+/// Binaries whose size and times have not moved are only read in full this
+/// often, in checks.
+const FULL_CHECK_EVERY: u32 = 20;
 /// Wall-clock jump beyond monotonic elapsed time that indicates OS sleep/resume.
 const SLEEP_GAP_SECS: u64 = 15;
 const MAX_OUTAGES: usize = 64;
@@ -60,6 +63,8 @@ impl Module for Integrity {
             let mut last_mono = Instant::now();
             let mut interval = tokio::time::interval(CHECK_INTERVAL);
             interval.tick().await;
+            let mut checks = 0u32;
+            let mut stamps = Vec::new();
             while !context.stopping.load(std::sync::atomic::Ordering::Acquire) {
                 interval.tick().await;
                 if context.stopping.load(std::sync::atomic::Ordering::Acquire) {
@@ -80,12 +85,19 @@ impl Module for Integrity {
                 last_wall = now_wall;
                 last_mono = Instant::now();
 
-                let baselines = shared.baselines.lock().expect("integrity lock").clone();
+                let mut baselines = shared.baselines.lock().expect("integrity lock").clone();
+                let now = baselines.iter().map(|(path, _)| stamp(path)).collect::<Vec<_>>();
+                if now == stamps && now.iter().all(Option::is_some) && !checks.is_multiple_of(FULL_CHECK_EVERY) {
+                    baselines.clear();
+                }
+                checks = checks.wrapping_add(1);
                 let data_dir = logging::data_dir();
                 let issue = tokio::task::spawn_blocking(move || verify_baselines(&baselines, &data_dir))
                     .await
                     .ok()
                     .flatten();
+                // A binary that failed is read again until it is right.
+                stamps = if issue.is_none() { now } else { Vec::new() };
 
                 let next = match issue {
                     Some(reason) => {
@@ -183,6 +195,28 @@ fn capture_binary_baselines() -> Vec<(PathBuf, String)> {
         }
     }
     out
+}
+
+/// The size, write time and change time of a file. Ordinary tools can set the
+/// write time back, but not the change time.
+fn stamp(path: &Path) -> Option<(u64, i64, i64)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandleEx};
+
+    let file = std::fs::File::open(path).ok()?;
+    let mut info = FILE_BASIC_INFO::default();
+    // SAFETY: the handle is open and `info` is the structure this class fills.
+    unsafe {
+        GetFileInformationByHandleEx(
+            HANDLE(file.as_raw_handle()),
+            FileBasicInfo,
+            (&raw mut info).cast(),
+            size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    }
+    .ok()?;
+    Some((file.metadata().ok()?.len(), info.LastWriteTime, info.ChangeTime))
 }
 
 fn verify_baselines(baselines: &[(PathBuf, String)], data_dir: &Path) -> Option<String> {
