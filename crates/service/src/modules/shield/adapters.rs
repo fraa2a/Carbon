@@ -17,7 +17,7 @@ use windows::Win32::NetworkManagement::IpHelper::{
 };
 use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN, SOCKADDR_IN6};
-use windows::core::{GUID, PWSTR};
+use windows::core::{GUID, PSTR, PWSTR};
 use winreg::RegKey;
 use winreg::enums::HKEY_LOCAL_MACHINE;
 
@@ -77,15 +77,13 @@ fn read_adapters(mut next: *const IP_ADAPTER_ADDRESSES_LH) -> Vec<Adapter> {
         if entry.OperStatus != IfOperStatusUp || matches!(entry.IfType, IF_TYPE_SOFTWARE_LOOPBACK | IF_TYPE_TUNNEL) {
             continue;
         }
-        // SAFETY: AdapterName is a NUL-terminated ANSI string, DnsSuffix a
-        // NUL-terminated wide string, both owned by the buffer.
-        let id = unsafe { entry.AdapterName.to_string() }.unwrap_or_default();
+        // SAFETY: AdapterName is null or a NUL-terminated ANSI string,
+        // DnsSuffix null or a NUL-terminated wide string, both owned by the buffer.
+        let id = unsafe { ansi_text(entry.AdapterName) };
         let Ok(guid) = GUID::try_from(id.trim_matches(['{', '}'])) else {
             continue;
         };
-        let suffix = unsafe { entry.DnsSuffix.to_string() }
-            .unwrap_or_default()
-            .to_ascii_lowercase();
+        let suffix = unsafe { wide_text(entry.DnsSuffix) }.to_ascii_lowercase();
 
         let mut servers = Vec::new();
         let mut server = entry.FirstDnsServerAddress;
@@ -286,9 +284,34 @@ fn read(guid: GUID, v6: bool) -> anyhow::Result<String> {
     if status.0 != 0 {
         bail!("cannot read the DNS setting (error {})", status.0);
     }
-    let servers = unsafe { settings.NameServer.to_string() }.unwrap_or_default();
+    // NameServer is null when the adapter has no servers of its own, which
+    // means "from the router", the same as an empty list.
+    let servers = unsafe { wide_text(settings.NameServer) };
     unsafe { FreeInterfaceDnsSettings(&mut settings) };
     Ok(servers)
+}
+
+/// Copies a Windows wide string, reading null as empty. `PWSTR::to_string`
+/// calls `wcslen` on the pointer without checking it.
+///
+/// # Safety
+/// `text` must be null or point at a NUL-terminated wide string.
+unsafe fn wide_text(text: PWSTR) -> String {
+    if text.is_null() {
+        return String::new();
+    }
+    String::from_utf16_lossy(unsafe { text.as_wide() })
+}
+
+/// Copies a Windows ANSI string, reading null as empty.
+///
+/// # Safety
+/// `text` must be null or point at a NUL-terminated string.
+unsafe fn ansi_text(text: PSTR) -> String {
+    if text.is_null() {
+        return String::new();
+    }
+    String::from_utf8_lossy(unsafe { text.as_bytes() }).into_owned()
 }
 
 fn write(guid: GUID, v6: bool, servers: &str) -> anyhow::Result<()> {
@@ -334,5 +357,29 @@ mod tests {
         assert_eq!(parse_list("192.168.1.1 8.8.8.8"), parse_list("192.168.1.1,8.8.8.8"));
         assert_eq!(parse_list("").len(), 0);
         assert_eq!(parse_list("fe80::1;bad").len(), 1);
+    }
+
+    #[test]
+    fn null_windows_strings_read_as_empty() {
+        unsafe {
+            assert_eq!(wide_text(PWSTR::null()), "");
+            assert_eq!(ansi_text(PSTR::null()), "");
+            let mut empty = [0u16];
+            assert_eq!(wide_text(PWSTR(empty.as_mut_ptr())), "");
+            let mut servers: Vec<u16> = "192.168.1.1,8.8.8.8\0".encode_utf16().collect();
+            assert_eq!(wide_text(PWSTR(servers.as_mut_ptr())), "192.168.1.1,8.8.8.8");
+            let mut id = *b"{4D36E972-E325-11CE-BFC1-08002BE10318}\0";
+            assert_eq!(ansi_text(PSTR(id.as_mut_ptr())), "{4D36E972-E325-11CE-BFC1-08002BE10318}");
+        }
+    }
+
+    /// Reads, never writes, the DNS setting of every connected adapter, the
+    /// path that crashed on adapters with no servers of their own.
+    #[test]
+    fn reads_every_connected_adapter() {
+        for adapter in connected().unwrap() {
+            read(adapter.guid, false).unwrap();
+            read(adapter.guid, true).unwrap();
+        }
     }
 }
