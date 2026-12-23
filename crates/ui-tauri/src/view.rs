@@ -225,7 +225,7 @@ impl Screen {
         let waiting = |line: &&CatchLine| line.fate == Fate::Waiting;
         let catch_alert = history.iter().flatten().find(waiting).cloned();
         let status = state.status.as_ref().filter(|_| connected);
-        let watching = status.is_some_and(|status| running(status, "guard"));
+        let watching = status.is_some_and(|status| working(status, "guard"));
         let problems = status.map(|status| problems(state, status, watching)).unwrap_or_default();
         let verdict = verdict(state, status, watching, catch_alert.is_some(), &problems);
         let (service, service_tone) = match (&state.connection, status) {
@@ -263,10 +263,6 @@ impl Screen {
             apps: state.apps.as_ref().map(|apps| apps.iter().map(|app| app_line(app, now)).collect()),
         }
     }
-}
-
-fn running(status: &ServiceStatus, id: &str) -> bool {
-    status.modules.iter().any(|m| m.id == id && m.state == ModuleState::Running)
 }
 
 /// Doing its job, maybe with a problem worth showing.
@@ -335,7 +331,7 @@ fn problems(state: &AppState, status: &ServiceStatus, watching: bool) -> Vec<Pro
     let mut add = |title: String, detail: String, tone, page| found.push(Problem { title, detail, tone, page });
     if !watching {
         let why = status.modules.iter().find(|m| m.id == "guard").map(|m| match &m.state {
-            ModuleState::Failed { reason } | ModuleState::Degraded { reason } => capitalize(reason),
+            ModuleState::Failed { reason } => capitalize(reason),
             _ => "The thief catcher is not running.".to_owned(),
         });
         add("Baits are not being watched".into(), why.unwrap_or_default(), Tone::Bad, "Settings");
@@ -346,10 +342,13 @@ fn problems(state: &AppState, status: &ServiceStatus, watching: bool) -> Vec<Pro
     }
     for (id, title, page) in [
         ("baits", "Baits have a problem", "Baits"),
+        ("guard", "The thief catcher has a problem", "Baits"),
         ("shield", "The site blocker has a problem", "Sites"),
         ("apps", "Apps cannot be listed", "Apps"),
     ] {
         match status.modules.iter().find(|m| m.id == id).map(|m| &m.state) {
+            // Said above, as baits not being watched.
+            Some(ModuleState::Failed { .. }) if id == "guard" => {}
             Some(ModuleState::Failed { reason }) => add(title.into(), capitalize(reason), Tone::Bad, page),
             // Changed baits are listed one by one above.
             Some(ModuleState::Degraded { reason }) if id != "baits" => add(title.into(), capitalize(reason), Tone::Warn, page),
@@ -690,7 +689,7 @@ mod tests {
 
     #[test]
     fn the_headline_never_claims_more_than_what_is_on() {
-        use ModuleState::{Running, Stopped};
+        use ModuleState::{Degraded, Failed, Running, Stopped};
         let headline = |baits: bool, guard: ModuleState, shield: ModuleState| {
             let module = if baits { Running } else { Stopped };
             let planted = if baits { vec![armed()] } else { vec![] };
@@ -705,5 +704,8 @@ mod tests {
         assert_eq!(headline(false, Running, Stopped), "Not protected");
         assert_eq!(headline(true, Stopped, Stopped), "Not protected");
         assert_eq!(headline(true, Stopped, Running), "Partly protected");
+        assert_eq!(headline(true, Failed { reason: "x".into() }, Running), "Partly protected");
+        // Still watching, with something to say about it.
+        assert_eq!(headline(true, Degraded { reason: "x".into() }, Running), "Needs a look");
     }
 }

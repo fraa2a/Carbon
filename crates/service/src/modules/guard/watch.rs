@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use ferrisetw::parser::{Parser, Pointer};
 use ferrisetw::provider::{EventFilter, Provider};
-use ferrisetw::trace::UserTrace;
+use ferrisetw::trace::{TraceProperties, UserTrace};
 use ferrisetw::{EventRecord, SchemaLocator};
 use windows::Win32::System::Diagnostics::Etw::{
     CONTROLTRACE_HANDLE, ControlTraceW, EVENT_RECORD, EVENT_TRACE_CONTROL, EVENT_TRACE_CONTROL_FLUSH,
@@ -41,6 +41,12 @@ const SESSION: &str = "Carbon Bait Guard";
 /// when a buffer fills or after a whole second. A shorter wait catches a thief
 /// sooner but wakes the service more often.
 pub const FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Room for bursts of file events: 2 MB at rest, up to 8 MB. Windows drops
+/// events when every buffer is full.
+const BUFFER_KB: u32 = 64;
+const MIN_BUFFERS: u32 = 32;
+const MAX_BUFFERS: u32 = 128;
 
 /// A process opened or changed a bait file.
 #[derive(Debug)]
@@ -337,6 +343,12 @@ pub fn start(
     stop_leftover_session();
     UserTrace::new()
         .named(SESSION.to_owned())
+        .set_trace_properties(TraceProperties {
+            buffer_size: BUFFER_KB,
+            min_buffer: MIN_BUFFERS,
+            max_buffer: MAX_BUFFERS,
+            ..TraceProperties::default()
+        })
         .enable(provider)
         .start_and_process()
         .map_err(|e| anyhow::anyhow!("cannot start watching file opens: {e:?}"))
