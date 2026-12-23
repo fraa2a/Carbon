@@ -12,6 +12,7 @@
 mod agents;
 mod cache;
 pub mod correlation;
+mod loss;
 pub mod metrics;
 mod provenance;
 pub(crate) mod quarantine;
@@ -61,6 +62,8 @@ struct Shared {
     /// Kept alive while the service runs; dropping it stops the session.
     trace: Mutex<Option<UserTrace>>,
     health: Mutex<Option<ModuleState>>,
+    /// Kept apart from `health`, so that its end clears no other problem.
+    loss: Mutex<loss::Loss>,
     metrics: metrics::MetricsBook,
     queue: queue::TouchQueue,
     hash_cache: cache::HashCache,
@@ -239,6 +242,16 @@ impl Module for Guard {
                 last_etw_lost = total_etw_lost;
                 last_queue_dropped = q.dropped;
                 shared.metrics.add_events_lost(delta_etw + delta_q);
+                let loss_change = shared.loss.lock().expect("guard loss").update(delta_etw + delta_q, std::time::Instant::now());
+                match loss_change {
+                    Some(loss::Change::Started) => tracing::warn!(
+                        windows = delta_etw,
+                        queue = delta_q,
+                        "file events are being lost under load"
+                    ),
+                    Some(loss::Change::Ended { missed }) => tracing::info!(missed, "file events are no longer being lost"),
+                    Some(loss::Change::Grew) | None => {}
+                }
 
                 let has_trace = shared.trace.lock().expect("guard trace").is_some();
                 let next_health = if has_trace && !etw.active {
@@ -257,35 +270,23 @@ impl Module for Guard {
                         }
                         Err(e) => {
                             tracing::error!("ETW automatic recovery failed: {e:#}");
-                            Some(ModuleState::Degraded {
+                            Some(ModuleState::Failed {
                                 reason: "File sensor stopped and recovery failed. Restart service.".into(),
                             })
                         }
                     }
-                } else if delta_etw > 0 || delta_q > 0 {
-                    Some(ModuleState::Degraded {
-                        reason: format!(
-                            "Protection degraded under load: {} ETW events lost, {} queued events dropped.",
-                            total_etw_lost, q.dropped
-                        ),
-                    })
                 } else {
                     None
                 };
 
-                if let Some(new_state) = next_health {
-                    let changed = {
-                        let mut slot = shared.health.lock().expect("guard health");
-                        if slot.as_ref() != Some(&new_state) {
-                            *slot = Some(new_state);
-                            true
-                        } else {
-                            false
-                        }
-                    };
-                    if changed {
-                        status_hub.publish_if_changed();
-                    }
+                let health_changed = next_health.is_some_and(|new_state| {
+                    let mut slot = shared.health.lock().expect("guard health");
+                    let changed = slot.as_ref() != Some(&new_state);
+                    *slot = Some(new_state);
+                    changed
+                });
+                if health_changed || loss_change.is_some() {
+                    status_hub.publish_if_changed();
                 }
             }
         });
@@ -293,12 +294,11 @@ impl Module for Guard {
     }
 
     fn health(&self) -> ModuleState {
-        self.shared
-            .health
-            .lock()
-            .expect("guard lock")
-            .clone()
-            .unwrap_or(ModuleState::Stopped)
+        let health = self.shared.health.lock().expect("guard lock").clone().unwrap_or(ModuleState::Stopped);
+        match self.shared.loss.lock().expect("guard loss").reason() {
+            Some(reason) if health == ModuleState::Running => ModuleState::Degraded { reason },
+            _ => health,
+        }
     }
 
     fn stop(&self) {
