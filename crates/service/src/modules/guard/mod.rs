@@ -103,13 +103,7 @@ impl Module for Guard {
         let mut store = CatchStore::load(&store_path())?;
         drop_tests(&mut store);
         let recovery = release_owned(&mut store, process::resume);
-        for record in &mut store.records {
-            if let Some(action) = record.decision_pending {
-                record.info.note = Some(format!(
-                    "Interrupted {action:?} operation. Retry that decision to finish."
-                ));
-            }
-        }
+        settle_interrupted(&mut store, &quarantine_dir());
         store.save(&store_path())?;
         *self.shared.view.lock().expect("guard view") = store.infos();
         let queue_for_etw = self.shared.queue.clone();
@@ -794,14 +788,9 @@ impl Shared {
                 "Windows programs that run other code cannot be trusted for good. Use Unfreeze once.".into(),
             ));
         }
-        if record.decision_pending.is_some_and(|pending| pending != action) {
-            return Outcome::Error(ProtoError::Invalid(
-                "Finish the pending decision before switching actions".into(),
-            ));
-        }
-        let previous = record.decision_pending.replace(action);
+        record.decision_pending = Some(action);
         if let Err(e) = state.store.save(&store_path()) {
-            state.store.find_mut(id).expect("existing catch").decision_pending = previous;
+            state.store.find_mut(id).expect("existing catch").decision_pending = None;
             return Outcome::Error(ProtoError::Internal(format!("Cannot checkpoint decision: {e:#}")));
         }
         let mut working = state.store.find_mut(id).expect("existing catch").clone();
@@ -816,18 +805,15 @@ impl Shared {
         let state = guard.as_mut().expect("stop drains in-flight decisions");
         let record = state.store.find_mut(id).expect("existing catch");
         *record = working;
+        // Done or failed, the record says how far it got: any decision can
+        // follow.
+        record.decision_pending = None;
         if result.is_ok() {
-            record.decision_pending = None;
             record.suspension_pending = false;
         }
         let mut trust_changed = false;
         if let Err(e) = &result {
-            if action == CatchAction::Remove && !quarantine_dir().join(format!("{id}.quarantined")).exists() {
-                record.decision_pending = None;
-            }
-            if e.is::<quarantine::PlaceTaken>() {
-                record.decision_pending = None;
-            }
+            find_file(record, &quarantine_dir());
             tracing::error!(catch = id, "{action:?} failed: {e:#}");
             record.info.note = Some(format!("{e:#}."));
         } else if action == CatchAction::Allow && !record.info.path.is_empty() {
@@ -1193,6 +1179,30 @@ fn drop_tests(store: &mut CatchStore) {
     });
 }
 
+/// Makes the record say where the program's file really is, after a move
+/// that may have stopped halfway.
+fn find_file(record: &mut Record, quarantine: &Path) {
+    let stored = quarantine::stored_path(quarantine, &record.info.id.to_string());
+    if stored.exists() {
+        record.quarantined = Some(stored);
+    } else if Path::new(&record.info.path).exists() {
+        record.quarantined = None;
+    }
+}
+
+/// Decisions cut short when the service stopped. What they did so far is
+/// kept, and the user is free to choose again.
+fn settle_interrupted(store: &mut CatchStore, quarantine: &Path) {
+    for record in &mut store.records {
+        if record.decision_pending.take().is_none() {
+            continue;
+        }
+        find_file(record, quarantine);
+        record.info.note =
+            record.is_held().then(|| "Carbon stopped before it finished your last choice. Choose again.".into());
+    }
+}
+
 fn release_owned(
     store: &mut CatchStore,
     mut resume: impl FnMut(ProcessRef) -> anyhow::Result<bool>,
@@ -1204,7 +1214,7 @@ fn release_owned(
             started: record.started,
         };
         if record.suspension_pending {
-            if process::identify(process.pid) == Some(process) {
+            if process::is_running(process) {
                 record.info.note = Some("Interrupted hold: verify the program manually.".into());
                 errors.push(format!("catch {} has uncertain ownership", record.info.id));
             } else {
@@ -1237,7 +1247,7 @@ pub fn release_holds() -> anyhow::Result<()> {
 /// Closes the program and moves its file to quarantine. Windows' own programs
 /// and shared runtimes are only closed: others need their file.
 fn remove(record: &mut Record) -> anyhow::Result<()> {
-    if record.quarantined.is_some() {
+    if record.info.state == CatchState::Removed && record.quarantined.is_some() {
         return Ok(());
     }
     close(record)?;
@@ -1266,20 +1276,24 @@ fn remove(record: &mut Record) -> anyhow::Result<()> {
 fn kill(record: &mut Record) -> anyhow::Result<()> {
     close(record)?;
     release_launcher(record)?;
-    if record.quarantined.is_none() {
-        record.info.state = CatchState::Removed;
-        record.info.note = Some("Closed without quarantine.".into());
+    record.info.state = CatchState::Removed;
+    record.info.note = record.quarantined.is_none().then(|| "Closed without quarantine.".into());
+    Ok(())
+}
+
+/// Puts the file back if it was removed.
+fn put_back(record: &mut Record) -> anyhow::Result<()> {
+    if let Some(stored) = &record.quarantined {
+        quarantine::restore(stored, Path::new(&record.info.path), record.sha256.as_deref())
+            .context("Its file could not be put back")?;
+        record.quarantined = None;
     }
     Ok(())
 }
 
 /// Puts the file back if it was removed, then lets the program run.
 fn allow(record: &mut Record) -> anyhow::Result<()> {
-    if let Some(stored) = &record.quarantined {
-        quarantine::restore(stored, Path::new(&record.info.path), record.sha256.as_deref())
-            .context("Its file could not be put back")?;
-        record.quarantined = None;
-    }
+    put_back(record)?;
     release(record)?;
     record.info.state = CatchState::Allowed;
     record.info.note = None;
@@ -1288,9 +1302,14 @@ fn allow(record: &mut Record) -> anyhow::Result<()> {
 
 /// Lets this run go on without trusting the program.
 fn unfreeze_once(record: &mut Record) -> anyhow::Result<()> {
+    // An interrupted quarantine may have moved it already.
+    put_back(record)?;
+    let running = process::is_running(ProcessRef { pid: record.info.pid, started: record.started });
     release(record)?;
     record.info.state = CatchState::Allowed;
-    record.info.note = Some("Allowed once (not trusted)".into());
+    record.info.note = Some(
+        if running { "Allowed once (not trusted)" } else { "It had already closed on its own (not trusted)" }.into(),
+    );
     Ok(())
 }
 
@@ -1408,6 +1427,90 @@ pub fn watch_only(
 mod tests {
     use super::*;
 
+    fn record(id: u64) -> Record {
+        Record {
+            info: CatchInfo {
+                id,
+                pid: id as u32,
+                at: 0,
+                process: "fixture".into(),
+                path: "".into(),
+                bait: "".into(),
+                file: "".into(),
+                state: CatchState::Waiting,
+                frozen: true,
+                offline: false,
+                note: None,
+                parent_process: None,
+                cmdline: None,
+                sha256: None,
+                signed: None,
+                motw: None,
+                is_shared_runtime: false,
+                quarantined: false,
+                isolation: IsolationState::NotRequested,
+                risk_level: carbon_proto::RiskLevel::Normal,
+                explanation: None,
+            },
+            started: id + 10,
+            suspension_pending: false,
+            decision_pending: None,
+            windows_host: false,
+            shared_runtime: false,
+            filter_ids: vec![],
+            quarantined: None,
+            sha256: None,
+            test: false,
+            launcher: None,
+        }
+    }
+
+    #[test]
+    fn every_decision_works_on_a_program_that_already_ended() {
+        // `child` keeps its handle, as a frozen launcher does.
+        let mut child = std::process::Command::new("cmd.exe")
+            .args(["/c", "pause"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let process = process::identify(child.id()).unwrap();
+        process::freeze(process).unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        for decide in [allow, unfreeze_once, kill, remove] {
+            let mut caught = record(1);
+            caught.info.pid = process.pid;
+            caught.started = process.started;
+            caught.shared_runtime = true;
+            decide(&mut caught).unwrap();
+            assert!(!caught.info.frozen);
+            assert_ne!(caught.info.state, CatchState::Waiting);
+        }
+    }
+
+    #[test]
+    fn a_quarantine_cut_short_can_still_be_undone() {
+        let dir = std::env::temp_dir().join(format!("carbon-interrupted-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let original = dir.join("app.exe");
+        std::fs::write(&original, b"MZ program bytes").unwrap();
+        // The file was moved, then the service died before saving that.
+        let mut store = CatchStore::default();
+        store.records.push(Record { decision_pending: Some(CatchAction::Remove), ..record(1) });
+        store.records[0].info.path = original.display().to_string();
+        store.records[0].sha256 = file_sha256(&original);
+        quarantine::put_away(&original, &dir, "1", None).unwrap();
+
+        settle_interrupted(&mut store, &dir);
+        let caught = &mut store.records[0];
+        assert!(caught.decision_pending.is_none() && caught.quarantined.is_some());
+        put_back(caught).unwrap();
+        assert_eq!(std::fs::read(&original).unwrap(), b"MZ program bytes");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn the_service_and_windows_are_never_frozen_as_launchers() {
         let service = Path::new(r"C:\Carbon\carbon-svc.exe");
@@ -1426,41 +1529,7 @@ mod tests {
     fn release_attempts_every_owned_hold_and_keeps_failures_retryable() {
         let mut store = CatchStore::default();
         for id in 1..=3 {
-            store.records.push(Record {
-                info: CatchInfo {
-                    id,
-                    pid: id as u32,
-                    at: 0,
-                    process: "fixture".into(),
-                    path: "".into(),
-                    bait: "".into(),
-                    file: "".into(),
-                    state: CatchState::Waiting,
-                    frozen: id != 3,
-                    offline: false,
-                    note: None,
-                    parent_process: None,
-                    cmdline: None,
-                    sha256: None,
-                    signed: None,
-                    motw: None,
-                    is_shared_runtime: false,
-                    quarantined: false,
-                    isolation: IsolationState::NotRequested,
-                    risk_level: carbon_proto::RiskLevel::Normal,
-                    explanation: None,
-                },
-                started: id + 10,
-                suspension_pending: false,
-                decision_pending: None,
-                windows_host: false,
-                shared_runtime: false,
-                filter_ids: vec![],
-                quarantined: None,
-                sha256: None,
-                test: false,
-                launcher: None,
-            });
+            store.records.push(Record { info: CatchInfo { frozen: id != 3, ..record(id).info }, ..record(id) });
         }
         let mut calls = vec![];
         assert!(
