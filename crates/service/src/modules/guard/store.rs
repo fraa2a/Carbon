@@ -29,6 +29,7 @@ pub struct Record {
     /// checkpoint automatically.
     #[serde(default)]
     pub suspension_pending: bool,
+    /// The decision being carried out. Found at start, it was cut short.
     #[serde(default)]
     pub decision_pending: Option<carbon_proto::CatchAction>,
     /// One of Windows' own programs: never quarantined or blocked.
@@ -50,6 +51,14 @@ pub struct Record {
     /// The program that started it, frozen with it until the user decides.
     #[serde(default)]
     pub launcher: Option<ProcessRef>,
+}
+
+impl Record {
+    /// Carbon still holds the program: undecided, in quarantine or cut off
+    /// the internet. Its entry is the only way to let it go.
+    pub fn is_held(&self) -> bool {
+        self.info.state == CatchState::Waiting || self.quarantined.is_some() || !self.filter_ids.is_empty()
+    }
 }
 
 /// A program the user let run. Trust is contextual, bounded, and revocable.
@@ -278,16 +287,11 @@ impl CatchStore {
     }
 
     /// Drops the decided catches `wanted` picks, except programs Carbon still
-    /// holds: in quarantine or cut off the internet. Their entry is the only
-    /// way to let them go. Returns how many were dropped.
+    /// holds. Returns how many were dropped.
     pub fn forget(&mut self, wanted: impl Fn(&Record) -> bool) -> usize {
         let before = self.records.len();
         self.records.retain(|r| {
-            let held = r.info.state == CatchState::Waiting
-                || r.decision_pending.is_some()
-                || r.quarantined.is_some()
-                || !r.filter_ids.is_empty();
-            held || r.test || !wanted(r)
+            r.is_held() || r.decision_pending.is_some() || r.test || !wanted(r)
         });
         before - self.records.len()
     }

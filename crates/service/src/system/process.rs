@@ -6,7 +6,9 @@
 use std::path::PathBuf;
 
 use anyhow::{Context, bail};
-use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, NTSTATUS};
+use windows::Win32::Foundation::{
+    CloseHandle, FILETIME, HANDLE, NTSTATUS, STATUS_PROCESS_IS_TERMINATING, WAIT_OBJECT_0,
+};
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_ACCESS_RIGHTS, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
     PROCESS_SUSPEND_RESUME, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess,
@@ -68,21 +70,32 @@ pub fn image_path(pid: u32) -> Option<PathBuf> {
     Some(PathBuf::from(String::from_utf16_lossy(&buffer[..len as usize])))
 }
 
-/// Whether the process runs as SYSTEM or an elevated administrator. False
-/// when Windows will not say.
-/// Opens the process only if it is still the run that was caught.
+/// Whether the process has ended. It can still be opened after that, for as
+/// long as any program (often its frozen parent) keeps a handle to it. Needs
+/// PROCESS_SYNCHRONIZE.
+fn has_exited(handle: &Handle, wait_ms: u32) -> bool {
+    // SAFETY: plain Win32 call on an open handle.
+    unsafe { WaitForSingleObject(handle.0, wait_ms) == WAIT_OBJECT_0 }
+}
+
+/// Opens the process only if it is the run that was caught and still runs.
 fn open_same(process: ProcessRef, access: PROCESS_ACCESS_RIGHTS) -> anyhow::Result<Option<Handle>> {
-    let handle = match open(process.pid, access | PROCESS_QUERY_LIMITED_INFORMATION) {
+    let handle = match open(process.pid, access | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE) {
         Ok(handle) => handle,
         // Gone, or the id now belongs to something we may not open.
         Err(e) if e.code() == windows::core::HRESULT::from_components(1, 7, 87) => return Ok(None),
         Err(_) if identify(process.pid).is_some_and(|now| now != process) => return Ok(None),
         Err(e) => return Err(e).context("Windows refused access to the program"),
     };
-    if start_time(&handle).context("Cannot confirm process identity")? != process.started {
+    if start_time(&handle).context("Cannot confirm process identity")? != process.started || has_exited(&handle, 0) {
         return Ok(None);
     }
     Ok(Some(handle))
+}
+
+/// True too when Windows will not say.
+pub fn is_running(process: ProcessRef) -> bool {
+    !matches!(open_same(process, PROCESS_SYNCHRONIZE), Ok(None))
 }
 
 /// Stops every thread of the process. `Ok(false)` if it already exited.
@@ -90,16 +103,23 @@ pub fn freeze(process: ProcessRef) -> anyhow::Result<bool> {
     let Some(handle) = open_same(process, PROCESS_SUSPEND_RESUME)? else { return Ok(false) };
     // SAFETY: the handle has PROCESS_SUSPEND_RESUME access.
     let status = unsafe { NtSuspendProcess(handle.0) };
+    if status == STATUS_PROCESS_IS_TERMINATING {
+        return Ok(false);
+    }
     if status.is_err() {
         bail!("Windows would not freeze it (status 0x{:08X})", status.0);
     }
     Ok(true)
 }
 
+/// `Ok(false)` if it already exited.
 pub fn resume(process: ProcessRef) -> anyhow::Result<bool> {
     let Some(handle) = open_same(process, PROCESS_SUSPEND_RESUME)? else { return Ok(false) };
     // SAFETY: the handle has PROCESS_SUSPEND_RESUME access.
     let status = unsafe { NtResumeProcess(handle.0) };
+    if status == STATUS_PROCESS_IS_TERMINATING {
+        return Ok(false);
+    }
     if status.is_err() {
         bail!("Windows would not unfreeze it (status 0x{:08X})", status.0);
     }
@@ -109,13 +129,40 @@ pub fn resume(process: ProcessRef) -> anyhow::Result<bool> {
 /// Closes the process and waits up to five seconds for it to be gone, so its
 /// file can be moved. `Ok(false)` if it had already exited.
 pub fn kill(process: ProcessRef) -> anyhow::Result<bool> {
-    let Some(handle) = open_same(process, PROCESS_TERMINATE | PROCESS_SYNCHRONIZE)? else { return Ok(false) };
-    // SAFETY: the handle has PROCESS_TERMINATE and SYNCHRONIZE access.
-    unsafe {
-        TerminateProcess(handle.0, 1).context("Windows would not close it")?;
-        if WaitForSingleObject(handle.0, 5_000) != windows::Win32::Foundation::WAIT_OBJECT_0 {
-            bail!("Windows did not confirm the program closed; no file was moved");
-        }
+    let Some(handle) = open_same(process, PROCESS_TERMINATE)? else { return Ok(false) };
+    // SAFETY: the handle has PROCESS_TERMINATE access.
+    let closed = unsafe { TerminateProcess(handle.0, 1) };
+    // Windows refuses to close a program that is already closing.
+    if !has_exited(&handle, 5_000) {
+        closed.context("Windows would not close it")?;
+        bail!("Windows did not confirm the program closed; no file was moved");
     }
-    Ok(true)
+    Ok(closed.is_ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_exited_program_someone_still_holds_counts_as_gone() {
+        // `child` keeps its handle to the process, as a frozen parent does.
+        let mut child = std::process::Command::new("cmd.exe")
+            .args(["/c", "pause"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let process = identify(child.id()).unwrap();
+        assert!(freeze(process).unwrap());
+        assert!(resume(process).unwrap());
+        assert!(freeze(process).unwrap());
+        child.kill().unwrap();
+        assert!(has_exited(&open(process.pid, PROCESS_SYNCHRONIZE).unwrap(), 5_000));
+
+        assert_eq!(identify(process.pid), Some(process));
+        assert!(!resume(process).unwrap());
+        assert!(!freeze(process).unwrap());
+        assert!(!kill(process).unwrap());
+    }
 }

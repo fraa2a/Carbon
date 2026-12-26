@@ -179,8 +179,13 @@ fn transfer(source: &Path, target: &Path, restoring: bool, expected: Option<&str
     Ok(())
 }
 
+/// Where `put_away` stores the file called `name`.
+pub fn stored_path(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!("{name}.quarantined"))
+}
+
 pub fn put_away(original: &Path, dir: &Path, name: &str, expected: Option<&str>) -> anyhow::Result<PathBuf> {
-    let stored = dir.join(format!("{name}.quarantined"));
+    let stored = stored_path(dir, name);
     transfer(original, &stored, false, expected)?;
     Ok(stored)
 }
